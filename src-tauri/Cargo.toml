@@ -29,6 +29,7 @@ zip = { version = "9.10.0", features = ["deflate"] }
 tauri-plugin-global-shortcut = "2.4.1"
 toml_edit = "0.25.22"
 keyring = { version = "4.2.0", features = ["windows-native-keyring-store"] }
+notify = "8"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

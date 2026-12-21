@@ -1,3 +1,4 @@
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -5,13 +6,56 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     process::Command,
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use zip::ZipArchive;
+
+static STORAGE_WATCHER: OnceLock<Mutex<Option<RecommendedWatcher>>> = OnceLock::new();
+
+fn update_storage_watcher(app: &tauri::AppHandle) -> Result<(), String> {
+    let watcher_state = STORAGE_WATCHER.get_or_init(|| Mutex::new(None));
+    let mut current = watcher_state
+        .lock()
+        .map_err(|error| format!("Could not update storage watcher: {error}"))?;
+    *current = None;
+    let Some(storage) = storage_path()? else {
+        return Ok(());
+    };
+    let root = skills_root(&storage);
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let app = app.clone();
+    let mut watcher = RecommendedWatcher::new(
+        move |result: notify::Result<notify::Event>| match result {
+            Ok(event)
+                if matches!(
+                    event.kind,
+                    EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+                ) =>
+            {
+                if let Err(error) = app.emit("uasm://storage-changed", ()) {
+                    eprintln!("Could not notify the UI about a skill storage change: {error}");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Skill storage watcher error: {error}"),
+        },
+        Config::default(),
+    )
+    .map_err(|error| format!("Could not watch skill storage: {error}"))?;
+    watcher
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|error| format!("Could not watch skill storage: {error}"))?;
+    *current = Some(watcher);
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +195,12 @@ struct ActiveAgent {
     agent_id: Option<String>,
     agent_name: Option<String>,
     project: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GitHubAuthStatus {
+    token_stored: bool,
 }
 
 struct InstallationRecord {
@@ -1396,11 +1446,11 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
             if bytes.len() > 1_048_576 {
                 findings.push(SecurityFinding {
                     category: "Inspection limits".into(),
-                    severity: "low".into(),
+                    severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
                     description: "Only the first 1 MiB of this file was inspected.".into(),
                 });
-                continue;
+                bytes.truncate(1_048_576);
             }
             if bytes.contains(&0) {
                 continue;
@@ -1511,8 +1561,7 @@ fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
         if entry.size() > MAX_ENTRY_SIZE {
             return Err("Archive contains a file larger than the 50 MB safety limit".into());
         }
-        total_size = total_size.saturating_add(entry.size());
-        if total_size > MAX_TOTAL_SIZE {
+        if total_size.saturating_add(entry.size()) > MAX_TOTAL_SIZE {
             return Err("Archive exceeds the 200 MB extracted size safety limit".into());
         }
         let Some(relative_path) = entry.enclosed_name() else {
@@ -1526,7 +1575,17 @@ fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             let mut output = fs::File::create(out_path).map_err(|error| error.to_string())?;
-            std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+            let remaining_total = MAX_TOTAL_SIZE.saturating_sub(total_size);
+            let per_file_limit = MAX_ENTRY_SIZE.min(remaining_total);
+            let written = std::io::copy(&mut entry.by_ref().take(per_file_limit + 1), &mut output)
+                .map_err(|error| error.to_string())?;
+            if written > MAX_ENTRY_SIZE {
+                return Err("Archive contains a file larger than the 50 MB safety limit".into());
+            }
+            if written > remaining_total {
+                return Err("Archive exceeds the 200 MB extracted size safety limit".into());
+            }
+            total_size = total_size.saturating_add(written);
         }
     }
     Ok(())
@@ -1545,21 +1604,32 @@ fn stage_archive_bytes(bytes: &[u8], source_key: &str) -> Result<Vec<StagedSkill
     );
     let staged_root = staging_root.join(staged_name);
     fs::create_dir_all(&staged_root).map_err(|error| error.to_string())?;
-    extract_zip_archive(bytes, &staged_root)?;
-    let mut skills = Vec::new();
-    for directory in find_skill_directories(&staged_root)? {
-        if let Some(skill) = read_skill_metadata(&directory) {
-            let security_report = inspect_skill_path(&directory)?;
-            skills.push(StagedSkill {
-                skill,
-                security_report,
-            });
+    let result = (|| {
+        extract_zip_archive(bytes, &staged_root)?;
+        let mut skills = Vec::new();
+        for directory in find_skill_directories(&staged_root)? {
+            if let Some(skill) = read_skill_metadata(&directory) {
+                let security_report = inspect_skill_path(&directory)?;
+                skills.push(StagedSkill {
+                    skill,
+                    security_report,
+                });
+            }
         }
+        if skills.is_empty() {
+            return Err("Archive does not contain any skill folders with SKILL.md".into());
+        }
+        Ok(skills)
+    })();
+    match result {
+        Ok(skills) => Ok(skills),
+        Err(error) => match fs::remove_dir_all(&staged_root) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!(
+                "{error}; staging cleanup also failed: {cleanup_error}"
+            )),
+        },
     }
-    if skills.is_empty() {
-        return Err("Archive does not contain any skill folders with SKILL.md".into());
-    }
-    Ok(skills)
 }
 
 fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, String> {
@@ -1583,6 +1653,147 @@ fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, String> {
         skill,
         security_report,
     }])
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(address) => {
+            let [a, b, c, _] = address.octets();
+            address.is_private()
+                || address.is_loopback()
+                || address.is_link_local()
+                || address.is_unspecified()
+                || address.is_broadcast()
+                || address.is_multicast()
+                || a == 0
+                || a >= 224
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 192 && b == 0)
+                || (a == 192 && b == 0 && c == 2)
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+        }
+        IpAddr::V6(address) => {
+            let segments = address.segments();
+            address.is_loopback()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+                || address.is_unspecified()
+                || address.is_multicast()
+                || (segments[0] & 0xe000) != 0x2000
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                || (segments[0] == 0x2001 && (segments[1] == 0x0010 || segments[1] == 0x0020))
+                || segments[0] == 0x2002
+        }
+    }
+}
+
+fn resolve_public_https_host(url: &reqwest::Url) -> Result<(String, Vec<SocketAddr>), String> {
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err("Remote skill archives must use HTTPS and include a valid host".into());
+    }
+    if url.username() != "" || url.password().is_some() {
+        return Err("Credentials must not be embedded in archive URLs".into());
+    }
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(&['[', ']'][..])
+        .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Err("Local URLs cannot be used as remote skill archives".into());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|error| format!("Could not resolve archive host: {error}"))?
+            .collect::<Vec<_>>()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| is_non_public_ip(address.ip()))
+    {
+        return Err("Archive hosts must resolve only to public IP addresses".into());
+    }
+    Ok((host, addresses))
+}
+
+fn download_https_archive(
+    url: &str,
+    max_bytes: u64,
+    user_agent: &str,
+    bearer_token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut current =
+        reqwest::Url::parse(url).map_err(|error| format!("Invalid archive URL: {error}"))?;
+    let (initial_host, initial_port) = {
+        let (host, _) = resolve_public_https_host(&current)?;
+        (host, current.port_or_known_default().unwrap_or(443))
+    };
+
+    for redirect_number in 0..=5 {
+        let (host, addresses) = resolve_public_https_host(&current)?;
+        let port = current.port_or_known_default().unwrap_or(443);
+        let mut builder = Client::builder()
+            .user_agent(user_agent)
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none());
+        if host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(&host, &addresses);
+        }
+        let client = builder.build().map_err(|error| error.to_string())?;
+        let mut request = client.get(current.clone());
+        if host == initial_host && port == initial_port {
+            if let Some(token) = bearer_token {
+                request = request.bearer_auth(token);
+            }
+        }
+        let response = request
+            .send()
+            .map_err(|error| format!("Could not download archive: {error}"))?;
+        if response.status().is_redirection() {
+            if redirect_number == 5 {
+                return Err("Archive URL redirected too many times".into());
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "Archive redirect did not include a valid location".to_string())?;
+            current = current
+                .join(location)
+                .map_err(|error| format!("Archive redirect URL is invalid: {error}"))?;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Archive server returned status {}",
+                response.status()
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|size| size > max_bytes)
+        {
+            return Err("Archive exceeds the 50 MB download safety limit".into());
+        }
+        let mut limited = response.take(max_bytes + 1);
+        let mut bytes = Vec::new();
+        limited
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > max_bytes {
+            return Err("Archive exceeds the 50 MB download safety limit".into());
+        }
+        return Ok(bytes);
+    }
+    Err("Archive URL redirected too many times".into())
 }
 
 fn find_skill_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -1706,122 +1917,84 @@ fn remove_skill_source(source_id: String) -> Result<Vec<SkillSource>, String> {
 }
 
 #[tauri::command]
-fn preview_github_source(repository_url: String) -> Result<Vec<StagedSkill>, String> {
+async fn preview_github_source(repository_url: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_github_source_blocking(repository_url))
+        .await
+        .map_err(|error| format!("Repository preview task failed: {error}"))?
+}
+
+fn preview_github_source_blocking(repository_url: String) -> Result<Vec<StagedSkill>, String> {
     let (owner, repository) = github_repo_parts(&repository_url)?;
-    let client = Client::builder()
-        .user_agent("Universal-Agent-Skill-Manager/0.1")
-        .timeout(std::time::Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{owner}/{repository}/zipball"
-        ))
-        .send()
-        .map_err(|error| format!("Could not download repository: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("GitHub returned status {}", response.status()));
-    }
-    if response
-        .content_length()
-        .map(|size| size > 50 * 1024 * 1024)
-        .unwrap_or(false)
-    {
-        return Err("Repository archive exceeds the 50 MB download safety limit".into());
-    }
-    let mut limited = response.take(50 * 1024 * 1024 + 1);
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > 50 * 1024 * 1024 {
-        return Err("Repository archive exceeds the 50 MB download safety limit".into());
-    }
+    let token = get_github_token()?;
+    let bytes = download_https_archive(
+        &format!("https://api.github.com/repos/{owner}/{repository}/zipball"),
+        50 * 1024 * 1024,
+        "Universal-Agent-Skill-Manager/0.1",
+        token.as_deref(),
+    )?;
     stage_archive_bytes(&bytes, &repository_url)
 }
 
 #[tauri::command]
-fn preview_local_skill(source_path: String) -> Result<Vec<StagedSkill>, String> {
-    stage_local_skill(Path::new(&source_path))
+async fn preview_local_skill(source_path: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || stage_local_skill(Path::new(&source_path)))
+        .await
+        .map_err(|error| format!("Local skill preview task failed: {error}"))?
 }
 
 #[tauri::command]
-fn preview_skill_archive(url: String) -> Result<Vec<StagedSkill>, String> {
-    let parsed =
-        reqwest::Url::parse(url.trim()).map_err(|error| format!("Invalid archive URL: {error}"))?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
-        return Err("Skill archives must be downloaded from an HTTPS URL".into());
-    }
-    let host = parsed.host_str().unwrap_or_default();
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
-        return Err("Local URLs cannot be used as remote skill archives".into());
-    }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        let is_private = match ip {
-            std::net::IpAddr::V4(address) => {
-                address.is_private()
-                    || address.is_loopback()
-                    || address.is_link_local()
-                    || address.is_unspecified()
-            }
-            std::net::IpAddr::V6(address) => {
-                address.is_loopback()
-                    || address.is_unique_local()
-                    || address.is_unicast_link_local()
-                    || address.is_unspecified()
-            }
-        };
-        if is_private {
-            return Err(
-                "Local or private network addresses cannot be used as archive sources".into(),
-            );
-        }
-    }
-    let client = Client::builder()
-        .user_agent("Universal-Agent-Skill-Manager/0.1")
-        .timeout(std::time::Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let response = client
-        .get(parsed)
-        .send()
-        .map_err(|error| format!("Could not download archive: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!("Download failed with status {}", response.status()));
-    }
-    if response
-        .content_length()
-        .is_some_and(|size| size > 50 * 1024 * 1024)
+async fn preview_local_archive(source_path: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_local_archive_blocking(source_path))
+        .await
+        .map_err(|error| format!("Local archive preview task failed: {error}"))?
+}
+
+fn preview_local_archive_blocking(source_path: String) -> Result<Vec<StagedSkill>, String> {
+    let path = PathBuf::from(source_path);
+    if !path.is_file()
+        || !path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
     {
-        return Err("Archive exceeds the 50 MB download safety limit".into());
+        return Err("Select a ZIP archive file".into());
     }
-    let mut limited = response.take(50 * 1024 * 1024 + 1);
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.len() > 50 * 1024 * 1024 {
+        return Err("Archive exceeds the 50 MB import safety limit".into());
+    }
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > 50 * 1024 * 1024 {
-        return Err("Archive exceeds the 50 MB download safety limit".into());
+        return Err("Archive exceeds the 50 MB import safety limit".into());
     }
+    stage_archive_bytes(&bytes, &path.to_string_lossy())
+}
+
+#[tauri::command]
+async fn preview_skill_archive(url: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_skill_archive_blocking(url))
+        .await
+        .map_err(|error| format!("Archive preview task failed: {error}"))?
+}
+
+fn preview_skill_archive_blocking(url: String) -> Result<Vec<StagedSkill>, String> {
+    let bytes = download_https_archive(
+        url.trim(),
+        50 * 1024 * 1024,
+        "Universal-Agent-Skill-Manager/0.1",
+        None,
+    )?;
     stage_archive_bytes(&bytes, url.trim())
 }
 
 #[tauri::command]
-fn install_staged_skill(staged_path: String) -> Result<Vec<Skill>, String> {
+async fn install_staged_skill(staged_path: String) -> Result<Vec<Skill>, String> {
+    tauri::async_runtime::spawn_blocking(move || install_staged_skill_blocking(staged_path))
+        .await
+        .map_err(|error| format!("Skill installation task failed: {error}"))?
+}
+
+fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<Skill>, String> {
     let storage =
         storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
     let skill_storage = skills_root(&storage);
@@ -1868,7 +2041,13 @@ fn persist_security_report(report: &SecurityReport) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn inspect_skill(skill_id: String) -> Result<SecurityReport, String> {
+async fn inspect_skill(skill_id: String) -> Result<SecurityReport, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_skill_blocking(skill_id))
+        .await
+        .map_err(|error| format!("Skill inspection task failed: {error}"))?
+}
+
+fn inspect_skill_blocking(skill_id: String) -> Result<SecurityReport, String> {
     let storage =
         storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
     let skill = scan_central_skills(&skills_root(&storage))?
@@ -2131,6 +2310,47 @@ fn mcp_credential_account(path: &Path, server_name: &str) -> String {
         simple_hash(&path.to_string_lossy()).to_string(),
         server_name
     )
+}
+
+fn github_token_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new("Universal Agent Skill Manager", "github-access-token")
+        .map_err(|error| error.to_string())
+}
+
+fn get_github_token() -> Result<Option<String>, String> {
+    match github_token_entry()?.get_password() {
+        Ok(token) => Ok(Some(token)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(format!("Could not read GitHub token securely: {error}")),
+    }
+}
+
+#[tauri::command]
+fn get_github_auth_status() -> Result<GitHubAuthStatus, String> {
+    Ok(GitHubAuthStatus {
+        token_stored: get_github_token()?.is_some(),
+    })
+}
+
+#[tauri::command]
+fn set_github_token(token: String) -> Result<GitHubAuthStatus, String> {
+    if token.is_empty() || token.len() > 512 || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Enter a valid GitHub personal access token".into());
+    }
+    github_token_entry()?
+        .set_password(&token)
+        .map_err(|error| format!("Could not store GitHub token securely: {error}"))?;
+    Ok(GitHubAuthStatus { token_stored: true })
+}
+
+#[tauri::command]
+fn delete_github_token() -> Result<GitHubAuthStatus, String> {
+    match github_token_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(GitHubAuthStatus {
+            token_stored: false,
+        }),
+        Err(error) => Err(format!("Could not remove GitHub token securely: {error}")),
+    }
 }
 
 fn mcp_credential_entry(path: &Path, server_name: &str) -> Result<keyring::Entry, String> {
@@ -2641,10 +2861,11 @@ fn get_app_state() -> Result<AppState, String> {
 }
 
 #[tauri::command]
-fn set_storage_directory(path: String) -> Result<AppState, String> {
+fn set_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState, String> {
     let path = PathBuf::from(path);
     initialize_storage_layout(&path)?;
     save_storage_path(&path)?;
+    update_storage_watcher(&app)?;
     get_app_state()
 }
 
@@ -2683,7 +2904,7 @@ fn set_skill_category(skill_id: String, category: String) -> Result<Vec<Skill>, 
 }
 
 #[tauri::command]
-fn move_storage_directory(path: String) -> Result<AppState, String> {
+fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState, String> {
     let old_storage =
         storage_path()?.ok_or_else(|| "No central storage is configured".to_string())?;
     let destination = PathBuf::from(path);
@@ -2794,6 +3015,7 @@ fn move_storage_directory(path: String) -> Result<AppState, String> {
             "Could not activate the new storage location; the old library remains active: {error}"
         ));
     }
+    update_storage_watcher(&app)?;
     get_app_state()
 }
 
@@ -3868,6 +4090,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            update_storage_watcher(app.handle()).map_err(std::io::Error::other)?;
             let settings = shortcut_settings(app.handle()).map_err(std::io::Error::other)?;
             let manager = app.global_shortcut();
             if let Err(error) = manager.register(settings.launcher_accelerator.as_str()) {
@@ -3886,6 +4109,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             export_skill_zip,
             export_skill_collection_zip,
+            get_github_auth_status,
+            set_github_token,
+            delete_github_token,
             get_app_state,
             set_storage_directory,
             move_storage_directory,
@@ -3908,6 +4134,7 @@ pub fn run() {
             add_skill_source,
             remove_skill_source,
             preview_local_skill,
+            preview_local_archive,
             preview_github_source,
             preview_skill_archive,
             install_staged_skill,
@@ -3948,6 +4175,37 @@ mod tests {
         );
         assert!(github_repo_parts("https://example.com/example/skills").is_err());
         assert!(github_repo_parts("http://github.com/example/skills").is_err());
+    }
+
+    #[test]
+    fn archive_host_validation_rejects_private_ipv4_and_bracketed_ipv6() {
+        for url in [
+            "https://127.0.0.1/archive.zip",
+            "https://[::1]/archive.zip",
+            "https://[fd00::1]/archive.zip",
+            "https://localhost/archive.zip",
+        ] {
+            let parsed = reqwest::Url::parse(url).unwrap();
+            assert!(resolve_public_https_host(&parsed).is_err(), "{url}");
+        }
+        assert!(is_non_public_ip("169.254.169.254".parse().unwrap()));
+        assert!(is_non_public_ip("10.0.0.1".parse().unwrap()));
+        for url in [
+            "https://8.8.8.8/archive.zip",
+            "https://[2001:4860:4860::8888]/archive.zip",
+        ] {
+            let parsed = reqwest::Url::parse(url).unwrap();
+            assert!(resolve_public_https_host(&parsed).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn archive_host_validation_rejects_non_https_and_embedded_credentials() {
+        let http = reqwest::Url::parse("http://example.com/archive.zip").unwrap();
+        let credentials =
+            reqwest::Url::parse("https://user:password@example.com/archive.zip").unwrap();
+        assert!(resolve_public_https_host(&http).is_err());
+        assert!(resolve_public_https_host(&credentials).is_err());
     }
 
     #[test]
@@ -4009,6 +4267,44 @@ mod tests {
                 .findings
                 .iter()
                 .all(|finding| !finding.description.contains("ghp_secret_example"))
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_files_are_scanned_and_cannot_receive_a_low_risk_report() {
+        let root = std::env::temp_dir().join(format!(
+            "uasm-large-scan-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("SKILL.md"),
+            "---\nname: Large Skill\n---\nTest skill",
+        )
+        .unwrap();
+
+        let mut contents = vec![b'a'; 1_048_577];
+        fs::write(root.join("large.txt"), &contents).unwrap();
+        let report = inspect_skill_path(&root).unwrap();
+        assert_eq!(report.risk_level, "medium");
+        assert!(report.findings.iter().any(|finding| {
+            finding.category == "Inspection limits" && finding.severity == "medium"
+        }));
+
+        contents[..6].copy_from_slice(b"rm -rf");
+        fs::write(root.join("large.txt"), &contents).unwrap();
+        let report = inspect_skill_path(&root).unwrap();
+        assert_eq!(report.risk_level, "high");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.category == "Shell commands")
         );
 
         fs::remove_dir_all(root).unwrap();

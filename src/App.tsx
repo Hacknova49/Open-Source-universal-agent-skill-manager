@@ -64,6 +64,10 @@ type SkillSource = {
   builtIn: boolean;
 };
 
+type GitHubAuthStatus = {
+  tokenStored: boolean;
+};
+
 type SecurityFinding = {
   category: string;
   severity: string;
@@ -160,6 +164,8 @@ function App() {
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourceDescription, setSourceDescription] = useState("");
   const [sourceCategory, setSourceCategory] = useState("Community");
+  const [githubTokenDraft, setGithubTokenDraft] = useState("");
+  const [githubAuthStatus, setGithubAuthStatus] = useState<GitHubAuthStatus>({ tokenStored: false });
   const [securityReports, setSecurityReports] = useState<SecurityReport[]>([]);
   const [activeSecurityReport, setActiveSecurityReport] = useState<SecurityReport | null>(null);
   const [metadataSkill, setMetadataSkill] = useState<Skill | null>(null);
@@ -182,6 +188,11 @@ function App() {
     setLauncherShortcutDraft(shortcuts.launcherAccelerator);
     setDefaultAgentDraft(shortcuts.defaultAgentId);
     setSources(await invoke<SkillSource[]>("get_skill_sources"));
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("get_github_auth_status"));
+    } catch (reason) {
+      setError(String(reason));
+    }
     if (next.initialized) {
       setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
       setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
@@ -428,6 +439,8 @@ function App() {
   useEffect(() => {
     refresh().catch((reason) => setError(String(reason)));
     let unlisten: (() => void) | undefined;
+    let unlistenStorage: (() => void) | undefined;
+    let refreshTimer: number | undefined;
     listen<string>("uasm://launcher-open", async (event) => {
       setLauncherSkillId(event.payload);
       const current = await invoke<AppState>("get_app_state");
@@ -447,7 +460,17 @@ function App() {
       setLauncherQuery("");
       setLauncherOpen(true);
     }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
-    return () => unlisten?.();
+    listen("uasm://storage-changed", () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refresh().catch((reason) => setError(String(reason)));
+      }, 200);
+    }).then((stop) => { unlistenStorage = stop; }).catch((reason) => setError(String(reason)));
+    return () => {
+      unlisten?.();
+      unlistenStorage?.();
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+    };
   }, []);
 
   async function chooseStorage() {
@@ -483,6 +506,25 @@ function App() {
     }
   }
 
+  async function importZipFile() {
+    const result = await open({
+      directory: false,
+      multiple: false,
+      title: "Select a skill ZIP archive",
+      filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+    });
+    if (typeof result !== "string") return;
+    setBusy("Inspecting local skill archive...");
+    setError("");
+    try {
+      setStagedSkills(await invoke<StagedSkill[]>("preview_local_archive", { sourcePath: result }));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function importZipUrl() {
     const url = window.prompt("Enter a ZIP archive URL containing SKILL.md:");
     if (!url?.trim()) return;
@@ -491,6 +533,33 @@ function App() {
     try {
       const staged = await invoke<StagedSkill[]>("preview_skill_archive", { url: url.trim() });
       setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function saveGitHubToken() {
+    setBusy("Saving GitHub token securely...");
+    setError("");
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("set_github_token", { token: githubTokenDraft }));
+      setGithubTokenDraft("");
+      setStatusMessage("GitHub token saved in the operating system credential store.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function removeGitHubToken() {
+    setBusy("Removing GitHub token...");
+    setError("");
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("delete_github_token"));
+      setStatusMessage("GitHub token removed from the operating system credential store.");
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -827,6 +896,7 @@ function App() {
                 Export selected ({selectedSkillIds.length})
               </button>
             )}
+            <button className="secondary" onClick={importZipFile} disabled={Boolean(busy)}>Import ZIP file</button>
             <button className="secondary" onClick={importZipUrl} disabled={Boolean(busy)}>Import ZIP URL</button>
             <button className="primary" onClick={importSkill} disabled={Boolean(busy)}>+ Import skill</button>
           </div>
@@ -1124,6 +1194,15 @@ function App() {
             <section className="panel source-panel">
               <div className="panel-heading"><h2>Your sources</h2></div>
               <div className="source-form">
+                <div className="github-token-settings">
+                  <strong>Private GitHub repositories</strong>
+                  <small>{githubAuthStatus.tokenStored ? "A token is stored securely on this device." : "Optional: add a token to preview private repositories."}</small>
+                  <div className="source-form-actions">
+                    <input type="password" autoComplete="new-password" value={githubTokenDraft} onChange={(event) => setGithubTokenDraft(event.target.value)} placeholder="GitHub personal access token" aria-label="GitHub personal access token" />
+                    <button className="secondary" onClick={saveGitHubToken} disabled={!githubTokenDraft || Boolean(busy)}>Save token</button>
+                    {githubAuthStatus.tokenStored && <button className="text-button" onClick={removeGitHubToken} disabled={Boolean(busy)}>Remove</button>}
+                  </div>
+                </div>
                 <input value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="Source name" />
                 <input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="Repository or source URL" />
                 <input value={sourceDescription} onChange={(event) => setSourceDescription(event.target.value)} placeholder="Description (optional)" />
@@ -1197,8 +1276,8 @@ function App() {
       {stagedSkills.length > 0 && (
         <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setStagedSkills([]); }}>
           <section className="dialog staged-dialog" role="dialog" aria-modal="true">
-            <div className="dialog-head"><div><p className="eyebrow">REPOSITORY PREVIEW</p><h2>Review skills before installing</h2></div><button onClick={() => setStagedSkills([])}>×</button></div>
-            <p>These repository files were inspected locally. Review findings before choosing which skills to import.</p>
+            <div className="dialog-head"><div><p className="eyebrow">SKILL PREVIEW</p><h2>Review skills before installing</h2></div><button onClick={() => setStagedSkills([])}>×</button></div>
+            <p>These files were inspected locally. Review findings before choosing which skills to import.</p>
             <div className="staged-list">
               {stagedSkills.map((item) => (
                 <article className="staged-item" key={item.skill.path}>

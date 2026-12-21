@@ -24,7 +24,7 @@ You can also register another coding agent by selecting its skill directory. UAS
 1. Open Universal Agent Skill Manager.
 2. Choose a central directory where UASM will store your skills.
 3. Review the detected coding agents and configure any skill directories that need manual selection.
-4. Import a skill folder, preview a GitHub repository, or provide a ZIP archive URL.
+4. Import a skill folder or ZIP file, preview a GitHub repository, or provide a ZIP archive URL.
 5. Review the static inspection findings before installing a staged skill.
 6. Search, organize, synchronize, export, and invoke skills from the Skill Explorer.
 
@@ -34,7 +34,11 @@ A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata
 
 The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Use **View metadata** to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
 
-Public GitHub repository and ZIP imports are staged for review before installation. ZIP archives must be provided through HTTPS and are subject to size and file-count limits.
+GitHub repository and ZIP imports are staged for review before installation. ZIP archives can be selected locally or downloaded from HTTPS URLs and are subject to compressed-size, extracted-size, per-file, and file-count limits. Remote hosts and redirect destinations are checked against private and local network addresses.
+
+Private GitHub repositories can be previewed by saving a personal access token with read-only repository contents access in the operating system credential store from the **Your sources** panel. UASM does not write the token to its settings or MCP configuration files; remove it from the same panel when it is no longer needed.
+
+When central skill storage is configured, UASM watches it for external file changes and refreshes the displayed library automatically.
 
 Use **Edit category** on a skill card to assign a custom category without changing the skill files. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 

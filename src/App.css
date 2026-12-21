@@ -183,6 +183,8 @@ button { cursor: pointer; }
 .source-form input { min-width: 0; height: 38px; border: 1px solid #dfe4ed; border-radius: 7px; padding: 0 10px; }
 .source-form-actions { display: flex; gap: 8px; }
 .source-form-actions input { flex: 1; }
+.github-token-settings { display: grid; gap: 6px; padding: 12px; border: 1px solid #e5e9f1; border-radius: 8px; background: #fafbff; }
+.github-token-settings small { color: #69748a; }
 .custom-source-list { border-top: 1px solid #edf0f5; }
 .security-intro { margin: 0; padding: 14px 18px; color: #69748a; font-size: 13px; line-height: 1.6; }
 .security-row { min-height: 60px; display: flex; align-items: center; gap: 10px; border-top: 1px solid #edf0f5; padding: 8px 18px; }
