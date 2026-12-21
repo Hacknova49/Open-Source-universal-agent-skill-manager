@@ -32,6 +32,8 @@ You can also register another coding agent by selecting its skill directory. UAS
 
 A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata and inspects the skill locally before installation.
 
+The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Use **View metadata** to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
+
 Public GitHub repository and ZIP imports are staged for review before installation. ZIP archives must be provided through HTTPS and are subject to size and file-count limits.
 
 Use **Edit category** on a skill card to assign a custom category without changing the skill files. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
@@ -53,11 +55,11 @@ When a skill is invoked, UASM prepares a prompt that references the skill instru
 
 ## Skill sources and security inspection
 
-UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, network access, and executable files. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files or audit dependencies against a vulnerability database.
+UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, network access, and executable files. When dependencies are found in npm, Python requirements, or Rust manifests, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
 
 ## MCP configuration and capabilities
 
-UASM can inspect and edit supported JSON MCP configuration files. Before an edit, it creates a local backup. UASM does not start MCP servers, verify connections, or manage credentials; existing configuration values are preserved but not displayed.
+UASM can inspect and edit supported JSON and TOML MCP configuration files. Before an edit, it creates a local backup. UASM displays duplicate names, explicit permission hints, compatible-agent inference, and whether OS credential storage contains a server secret. It does not claim a connection or tool list has been runtime-verified. Secret values are stored through the operating system credential store and are never written into MCP configuration files.
 
 The capability matrix distinguishes enabled UASM integrations, installed but unmanaged folders, central-only skills, and broken managed destinations. Directory presence does not verify runtime support.
 

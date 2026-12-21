@@ -26,6 +26,9 @@ type Skill = {
   path: string;
   source: string;
   version: string | null;
+  author: string | null;
+  compatibility: string[];
+  dependencies: string[];
 };
 
 type AppState = {
@@ -86,8 +89,19 @@ type McpConfiguration = {
   label: string;
   path: string;
   servers: string[];
+  serverDetails: McpServerDetail[];
   custom: boolean;
   error: string | null;
+};
+
+type McpServerDetail = {
+  name: string;
+  status: string;
+  tools: string[];
+  permissions: string[];
+  duplicate: boolean;
+  compatibleAgents: string[];
+  credentialStored: boolean;
 };
 
 type CapabilityEntry = {
@@ -98,6 +112,13 @@ type CapabilityEntry = {
   status: string;
   managed: boolean;
   detail: string;
+};
+
+type ActiveAgent = {
+  application: string;
+  agentId: string | null;
+  agentName: string | null;
+  project: string | null;
 };
 
 function formatBytes(bytes: number) {
@@ -117,6 +138,8 @@ function App() {
   const [view, setView] = useState<View>("dashboard");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
+  const [skillSort, setSkillSort] = useState<"name" | "category" | "version">("name");
+  const [skillLayout, setSkillLayout] = useState<"grid" | "list">("grid");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
@@ -139,6 +162,7 @@ function App() {
   const [sourceCategory, setSourceCategory] = useState("Community");
   const [securityReports, setSecurityReports] = useState<SecurityReport[]>([]);
   const [activeSecurityReport, setActiveSecurityReport] = useState<SecurityReport | null>(null);
+  const [metadataSkill, setMetadataSkill] = useState<Skill | null>(null);
   const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
   const [mcpConfigurations, setMcpConfigurations] = useState<McpConfiguration[]>([]);
   const [selectedMcpPath, setSelectedMcpPath] = useState("");
@@ -146,7 +170,9 @@ function App() {
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
   const [editingMcpName, setEditingMcpName] = useState("");
+  const [mcpSecret, setMcpSecret] = useState("");
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
+  const [activeAgent, setActiveAgent] = useState<ActiveAgent | null>(null);
 
   async function refresh() {
     const next = await invoke<AppState>("get_app_state");
@@ -163,6 +189,7 @@ function App() {
     const configs = await invoke<McpConfiguration[]>("get_mcp_configurations");
     setMcpConfigurations(configs);
     setSelectedMcpPath((current) => current || configs[0]?.path || "");
+    setActiveAgent(await invoke<ActiveAgent>("get_active_agent"));
   }
 
   async function createBackup() {
@@ -201,8 +228,8 @@ function App() {
     const selected = await open({
       directory: false,
       multiple: false,
-      title: "Select an existing MCP JSON configuration",
-      filters: [{ name: "JSON configuration", extensions: ["json"] }],
+      title: "Select an existing MCP configuration",
+      filters: [{ name: "MCP configuration", extensions: ["json", "toml"] }],
     });
     if (typeof selected !== "string") return;
     setError("");
@@ -260,6 +287,34 @@ function App() {
     setError("");
     try {
       setMcpConfigurations(await invoke<McpConfiguration[]>("remove_mcp_server", { path: selectedMcpPath, name }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function storeMcpCredential(name: string) {
+    if (!selectedMcpPath || !mcpSecret) return;
+    setError("");
+    try {
+      setMcpConfigurations(await invoke<McpConfiguration[]>("set_mcp_credential", {
+        path: selectedMcpPath,
+        serverName: name,
+        secret: mcpSecret,
+      }));
+      setMcpSecret("");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeMcpCredential(name: string) {
+    if (!selectedMcpPath) return;
+    setError("");
+    try {
+      setMcpConfigurations(await invoke<McpConfiguration[]>("delete_mcp_credential", {
+        path: selectedMcpPath,
+        serverName: name,
+      }));
     } catch (reason) {
       setError(String(reason));
     }
@@ -381,7 +436,14 @@ function App() {
       setShortcutSettings(shortcuts);
       setDefaultAgentDraft(shortcuts.defaultAgentId);
       const preferredAgentId = shortcuts.skillAgentTargets[event.payload] || shortcuts.defaultAgentId;
-      setLauncherAgentId(current.agents.find((agent) => agent.id === preferredAgentId)?.id ?? current.agents.find((agent) => agent.detected)?.id ?? "");
+      const detected = await invoke<ActiveAgent>("get_active_agent");
+      setActiveAgent(detected);
+      setLauncherAgentId(
+        current.agents.find((agent) => agent.id === preferredAgentId)?.id ??
+        current.agents.find((agent) => agent.id === detected.agentId)?.id ??
+        current.agents.find((agent) => agent.detected)?.id ??
+        ""
+      );
       setLauncherQuery("");
       setLauncherOpen(true);
     }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
@@ -572,7 +634,13 @@ function App() {
   function openLauncher(skillId = "") {
     setLauncherSkillId(skillId);
     const preferredAgentId = (skillId && shortcutSettings?.skillAgentTargets[skillId]) || shortcutSettings?.defaultAgentId;
-    setLauncherAgentId(state?.agents.find((agent) => agent.id === preferredAgentId)?.id ?? state?.agents.find((agent) => agent.detected)?.id ?? "");
+    const detectedAgentId = activeAgent?.agentId ?? "";
+    setLauncherAgentId(
+      state?.agents.find((agent) => agent.id === preferredAgentId)?.id ??
+      state?.agents.find((agent) => agent.id === detectedAgentId)?.id ??
+      state?.agents.find((agent) => agent.detected)?.id ??
+      ""
+    );
     setLauncherQuery("");
     setLauncherOpen(true);
   }
@@ -663,11 +731,17 @@ function App() {
 
   const visibleSkills = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return (state?.skills ?? []).filter((skill) =>
+    const skills = (state?.skills ?? []).filter((skill) =>
       (category === "All" || skill.category === category) &&
-      (!query || `${skill.name} ${skill.description} ${skill.category}`.toLowerCase().includes(query))
+      (!query || `${skill.name} ${skill.description} ${skill.category} ${skill.author ?? ""} ${skill.compatibility.join(" ")} ${skill.dependencies.join(" ")}`.toLowerCase().includes(query))
     );
-  }, [state?.skills, search, category]);
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return skills.sort((left, right) => {
+      const leftValue = skillSort === "category" ? left.category : skillSort === "version" ? left.version ?? "" : left.name;
+      const rightValue = skillSort === "category" ? right.category : skillSort === "version" ? right.version ?? "" : right.name;
+      return collator.compare(leftValue, rightValue) || collator.compare(left.name, right.name);
+    });
+  }, [state?.skills, search, category, skillSort]);
 
   function toggleVisibleSkillSelection() {
     const visibleIds = visibleSkills.map((skill) => skill.id);
@@ -810,6 +884,15 @@ function App() {
               <select value={category} onChange={(event) => setCategory(event.target.value)}>
                 {categories.map((value) => <option key={value}>{value}</option>)}
               </select>
+              <select aria-label="Sort skills" value={skillSort} onChange={(event) => setSkillSort(event.target.value as typeof skillSort)}>
+                <option value="name">Sort: name</option>
+                <option value="category">Sort: category</option>
+                <option value="version">Sort: version</option>
+              </select>
+              <div className="layout-toggle" aria-label="Skill layout">
+                <button className={skillLayout === "grid" ? "active" : ""} aria-pressed={skillLayout === "grid"} onClick={() => setSkillLayout("grid")}>Grid</button>
+                <button className={skillLayout === "list" ? "active" : ""} aria-pressed={skillLayout === "list"} onClick={() => setSkillLayout("list")}>List</button>
+              </div>
               <button className="secondary" onClick={toggleVisibleSkillSelection}>
                 {visibleSkills.length > 0 && visibleSkills.every((skill) => selectedSkillIds.includes(skill.id)) ? "Clear visible selection" : "Select visible"}
               </button>
@@ -817,7 +900,7 @@ function App() {
             {visibleSkills.length === 0 ? (
               <div className="empty large"><strong>No skills match this view</strong><p>Import a folder containing SKILL.md or download a ZIP archive.</p></div>
             ) : (
-              <div className="skill-grid">
+              <div className={skillLayout === "grid" ? "skill-grid" : "skill-grid list-layout"}>
                 {visibleSkills.map((skill) => (
                   <article className="skill-card" key={skill.id}>
                     <div className="card-top">
@@ -831,6 +914,7 @@ function App() {
                       <button className="secondary" onClick={() => openSync(skill)}>Sync</button>
                       <button className="primary" onClick={() => openLauncher(skill.id)}>Invoke</button>
                     </div>
+                    <button className="text-button metadata-button" onClick={() => setMetadataSkill(skill)}>View metadata</button>
                     <button className="text-button export-skill" onClick={() => exportSkills([skill])}>Export ZIP</button>
                     <button className="text-button category-edit" onClick={() => editSkillCategory(skill)}>Edit category</button>
                     <button className="text-button remove-skill" onClick={() => removeSkill(skill)}>Remove from library</button>
@@ -955,9 +1039,9 @@ function App() {
         {view === "mcp" && (
           <div className="mcp-layout">
             <section className="panel mcp-panel">
-              <div className="panel-heading"><h2>Configuration files</h2><button onClick={registerMcpConfig}>+ Register JSON config</button></div>
-              <p className="security-intro">UASM detects known JSON MCP configurations. Edits create a local backup. UASM does not start servers, test connections, or display stored environment-variable values.</p>
-              {mcpConfigurations.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON configuration file to manage it.</p></div> : (
+              <div className="panel-heading"><h2>Configuration files</h2><button onClick={registerMcpConfig}>+ Register config</button></div>
+              <p className="security-intro">UASM detects known JSON and TOML MCP configurations. Edits create a local backup. UASM does not start servers, test connections, or display stored environment-variable values.</p>
+              {mcpConfigurations.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON or TOML configuration file to manage it.</p></div> : (
                 <div className="mcp-configs">
                   {mcpConfigurations.map((config) => (
                     <button className={selectedMcpPath === config.path ? "mcp-config selected" : "mcp-config"} key={config.path} onClick={() => { setSelectedMcpPath(config.path); setEditingMcpName(""); }}>
@@ -976,11 +1060,34 @@ function App() {
                 {mcpConfigurations.find((config) => config.path === selectedMcpPath)?.error && <div className="alert inline">{mcpConfigurations.find((config) => config.path === selectedMcpPath)?.error}</div>}
                 <div className="mcp-server-list">
                   {(mcpConfigurations.find((config) => config.path === selectedMcpPath)?.servers ?? []).map((name) => (
-                    <div className="mcp-server-row" key={name}>
-                      <span><strong>{name}</strong><small>Configured · connection not verified</small></span>
-                      <button className="secondary" onClick={() => { setEditingMcpName(name); setMcpCommand(""); setMcpArgs(""); }}>Edit</button>
-                      <button className="text-button" onClick={() => removeMcpServer(name)}>Remove</button>
-                    </div>
+                    (() => {
+                      const detail = mcpConfigurations.find((config) => config.path === selectedMcpPath)?.serverDetails.find((server) => server.name === name);
+                      return (
+                        <div className="mcp-server-row" key={name}>
+                          <span>
+                            <strong>{name}</strong>
+                            <small>{detail?.status ?? "Configured · connection not verified"}</small>
+                            {detail?.duplicate && <small className="mcp-warning">Duplicate server name found in registered configurations</small>}
+                            {detail?.compatibleAgents.length ? <small>Compatible: {detail.compatibleAgents.join(", ")}</small> : <small>Compatible agents: not inferred</small>}
+                            <small>Permissions: {detail?.permissions.join("; ") ?? "No explicit permission policy"}</small>
+                            <small>Tools: {detail?.tools.length ? detail.tools.join(", ") : "Not inspected"}</small>
+                            <small>Credential: {detail?.credentialStored ? "Stored securely" : "Not stored"}</small>
+                          </span>
+                          <input
+                            className="mcp-secret"
+                            type="password"
+                            value={mcpSecret}
+                            onChange={(event) => setMcpSecret(event.target.value)}
+                            placeholder="OS credential"
+                            aria-label={`Credential for ${name}`}
+                          />
+                          <button className="secondary" onClick={() => storeMcpCredential(name)} disabled={!mcpSecret}>Store</button>
+                          {detail?.credentialStored && <button className="text-button" onClick={() => removeMcpCredential(name)}>Remove credential</button>}
+                          <button className="secondary" onClick={() => { setEditingMcpName(name); setMcpCommand(""); setMcpArgs(""); }}>Edit</button>
+                          <button className="text-button" onClick={() => removeMcpServer(name)}>Remove</button>
+                        </div>
+                      );
+                    })()
                   ))}
                 </div>
                 <div className="mcp-form">
@@ -1122,6 +1229,28 @@ function App() {
         </div>
       )}
 
+      {metadataSkill && (
+        <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setMetadataSkill(null); }}>
+          <section className="dialog metadata-dialog" role="dialog" aria-modal="true" aria-label={`${metadataSkill.name} metadata`}>
+            <div className="dialog-head"><div><p className="eyebrow">SKILL METADATA</p><h2>{metadataSkill.name}</h2></div><button onClick={() => setMetadataSkill(null)} aria-label="Close metadata">×</button></div>
+            <p>{metadataSkill.description}</p>
+            <dl className="metadata-grid">
+              <div><dt>Version</dt><dd>{metadataSkill.version || "Not specified"}</dd></div>
+              <div><dt>Author</dt><dd>{metadataSkill.author || "Not specified"}</dd></div>
+              <div><dt>Category</dt><dd>{metadataSkill.category}</dd></div>
+              <div><dt>Source</dt><dd>{metadataSkill.source}</dd></div>
+              <div><dt>Declared compatibility</dt><dd>{metadataSkill.compatibility.length ? metadataSkill.compatibility.join(", ") : "Not specified"}</dd></div>
+              <div><dt>Dependencies</dt><dd>{metadataSkill.dependencies.length ? metadataSkill.dependencies.join(", ") : "None specified"}</dd></div>
+              <div><dt>Security status</dt><dd>{(() => {
+                const report = securityReports.find((item) => item.skillId === metadataSkill.id);
+                return report ? `${report.riskLevel} risk · ${report.findings.length} finding(s)` : "Not inspected";
+              })()}</dd></div>
+              <div className="metadata-path"><dt>Central path</dt><dd>{metadataSkill.path}</dd></div>
+            </dl>
+          </section>
+        </div>
+      )}
+
       {selectedSkill && (
         <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSkill(null); }}>
           <section className="dialog" role="dialog" aria-modal="true">
@@ -1179,6 +1308,12 @@ function App() {
               {state.skills.length === 0 && <div className="empty"><strong>No skills available</strong><p>Import a skill first.</p></div>}
             </div>
             <div className="launcher-footer">
+              {activeAgent && (
+                <span className="active-agent-note" title={activeAgent.project ?? undefined}>
+                  Active: {activeAgent.application}
+                  {activeAgent.agentName ? ` · Detected ${activeAgent.agentName}` : " · Agent not identified"}
+                </span>
+              )}
               <label htmlFor="launcher-agent">Target agent</label>
               <select id="launcher-agent" value={launcherAgentId} onChange={(event) => setLauncherAgentId(event.target.value)}>
                 <option value="">Select an agent...</option>

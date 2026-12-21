@@ -38,6 +38,9 @@ struct Skill {
     path: String,
     source: String,
     version: Option<String>,
+    author: Option<String>,
+    compatibility: Vec<String>,
+    dependencies: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,8 +115,21 @@ struct McpConfiguration {
     label: String,
     path: String,
     servers: Vec<String>,
+    server_details: Vec<McpServerDetail>,
     custom: bool,
     error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpServerDetail {
+    name: String,
+    status: String,
+    tools: Vec<String>,
+    permissions: Vec<String>,
+    duplicate: bool,
+    compatible_agents: Vec<String>,
+    credential_stored: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -128,6 +144,15 @@ struct CapabilityEntry {
     detail: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActiveAgent {
+    application: String,
+    agent_id: Option<String>,
+    agent_name: Option<String>,
+    project: Option<String>,
+}
+
 struct InstallationRecord {
     path: PathBuf,
     source_path: PathBuf,
@@ -139,6 +164,7 @@ struct InstallationRecord {
 const DEFAULT_LAUNCHER_ACCELERATOR: &str = "Ctrl+Shift+Space";
 
 fn app_dir() -> Result<PathBuf, String> {
+    #[cfg(windows)]
     let base = std::env::var("APPDATA")
         .ok()
         .map(PathBuf::from)
@@ -148,6 +174,24 @@ fn app_dir() -> Result<PathBuf, String> {
                 .map(|p| PathBuf::from(p).join("AppData").join("Roaming"))
         })
         .ok_or_else(|| "Could not resolve application data directory".to_string())?;
+    #[cfg(target_os = "macos")]
+    let base = std::env::var("HOME")
+        .map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+        .map_err(|_| "Could not resolve the macOS application support directory".to_string())?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
+        .ok_or_else(|| "Could not resolve the Linux configuration directory".to_string())?;
     let dir = base.join("Universal Agent Skill Manager");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -361,12 +405,26 @@ fn is_executable(name: &str) -> bool {
 }
 
 fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'static str>)> {
-    let home = std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("C:\\"));
-    let appdata = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home.join("AppData").join("Roaming"));
+    let home = if cfg!(windows) {
+        std::env::var("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("C:\\"))
+    } else {
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"))
+    };
+    let appdata = if cfg!(windows) {
+        std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join("AppData").join("Roaming"))
+    } else if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else {
+        std::env::var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join(".config"))
+    };
     vec![
         (
             "codex".into(),
@@ -451,15 +509,34 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
     let mut description = String::new();
     let mut category = "General".to_string();
     let mut version = None;
+    let mut author = None;
+    let mut compatibility = Vec::new();
+    let mut dependencies = Vec::new();
+    let mut list_field: Option<&str> = None;
 
     if text.starts_with("---") {
         if let Some(end) = text[3..].find("---") {
             let frontmatter = &text[3..3 + end];
             for line in frontmatter.lines() {
+                let trimmed = line.trim();
+                if let Some(field) = list_field {
+                    if let Some(item) = trimmed.strip_prefix("- ") {
+                        let item = item.trim().trim_matches('"').trim_matches('\'');
+                        if !item.is_empty() {
+                            match field {
+                                "compatibility" => compatibility.push(item.to_string()),
+                                "dependencies" => dependencies.push(item.to_string()),
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let (key, value) = line
                     .split_once(':')
                     .map(|(k, v)| (k.trim(), v.trim()))
                     .unwrap_or(("", ""));
+                list_field = None;
                 match key {
                     "name" => {
                         if !value.is_empty() {
@@ -469,6 +546,25 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
                     "description" => description = value.trim_matches('"').to_string(),
                     "category" => category = value.trim_matches('"').to_string(),
                     "version" => version = Some(value.trim_matches('"').to_string()),
+                    "author" => {
+                        if !value.is_empty() {
+                            author = Some(value.trim_matches('"').to_string());
+                        }
+                    }
+                    "compatibility" | "agents" => {
+                        if value.is_empty() {
+                            list_field = Some("compatibility");
+                        } else {
+                            compatibility.extend(parse_metadata_list(value));
+                        }
+                    }
+                    "dependencies" => {
+                        if value.is_empty() {
+                            list_field = Some("dependencies");
+                        } else {
+                            dependencies.extend(parse_metadata_list(value));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -497,7 +593,22 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         path: dir.to_string_lossy().to_string(),
         source: "Local".to_string(),
         version,
+        author,
+        compatibility,
+        dependencies,
     })
+}
+
+fn parse_metadata_list(value: &str) -> Vec<String> {
+    value
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').trim_matches('\''))
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn simple_hash(value: &str) -> u64 {
@@ -864,6 +975,9 @@ fn write_skill_collection_zip(
             "description": skill.description,
             "category": category,
             "version": skill.version,
+            "author": skill.author,
+            "compatibility": skill.compatibility,
+            "dependencies": skill.dependencies,
         }));
     }
     let manifest = serde_json::json!({
@@ -1039,6 +1153,172 @@ fn builtin_sources() -> Vec<SkillSource> {
     ]
 }
 
+fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
+    let mut dependencies: Vec<(String, String)> = Vec::new();
+    let package_json = path.join("package.json");
+    if package_json.is_file() {
+        if let Ok(text) = fs::read_to_string(&package_json) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                for section in ["dependencies", "devDependencies", "peerDependencies"] {
+                    if let Some(items) = value.get(section).and_then(serde_json::Value::as_object) {
+                        for name in items.keys() {
+                            dependencies.push(("npm".into(), name.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let requirements = path.join("requirements.txt");
+    if requirements.is_file() {
+        if let Ok(text) = fs::read_to_string(&requirements) {
+            for line in text.lines() {
+                let name = line
+                    .find(|character| {
+                        character == '=' || character == '<' || character == '>' || character == '~'
+                    })
+                    .map(|index| &line[..index])
+                    .unwrap_or(line)
+                    .trim();
+                if !name.is_empty() && !name.starts_with('#') {
+                    dependencies.push(("PyPI".into(), name.to_string()));
+                }
+            }
+        }
+    }
+    let cargo_toml = path.join("Cargo.toml");
+    if cargo_toml.is_file() {
+        if let Ok(text) = fs::read_to_string(&cargo_toml) {
+            if let Ok(document) = text.parse::<toml_edit::DocumentMut>() {
+                for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                    if let Some(items) = document.get(section).and_then(toml_edit::Item::as_table) {
+                        for (name, _) in items.iter() {
+                            dependencies.push(("crates.io".into(), name.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dependencies.sort();
+    dependencies.dedup();
+    if dependencies.is_empty() {
+        return Vec::new();
+    }
+    let queries = dependencies
+        .iter()
+        .map(|(ecosystem, name)| {
+            serde_json::json!({
+                "package": {"ecosystem": ecosystem, "name": name}
+            })
+        })
+        .collect::<Vec<_>>();
+    let client = match Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return vec![SecurityFinding {
+                category: "Dependency vulnerabilities".into(),
+                severity: "low".into(),
+                file: "Dependency manifests".into(),
+                description: format!("Could not initialize the vulnerability client: {error}"),
+            }];
+        }
+    };
+    let request_body = match serde_json::to_vec(&serde_json::json!({"queries": queries})) {
+        Ok(body) => body,
+        Err(error) => {
+            return vec![SecurityFinding {
+                category: "Dependency vulnerabilities".into(),
+                severity: "low".into(),
+                file: "Dependency manifests".into(),
+                description: format!("Could not prepare the dependency query: {error}"),
+            }];
+        }
+    };
+    let response = client
+        .post("https://api.osv.dev/v1/querybatch")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(request_body)
+        .send();
+    match response.and_then(|response| response.error_for_status()) {
+        Ok(response) => match response.bytes() {
+            Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(value) => {
+                    let mut findings = Vec::new();
+                    if let Some(results) =
+                        value.get("results").and_then(serde_json::Value::as_array)
+                    {
+                        for (index, result) in results.iter().enumerate() {
+                            if let Some(vulnerabilities) =
+                                result.get("vulns").and_then(serde_json::Value::as_array)
+                            {
+                                if !vulnerabilities.is_empty() {
+                                    let (ecosystem, name) = &dependencies[index];
+                                    let ids = vulnerabilities
+                                        .iter()
+                                        .filter_map(|vulnerability| vulnerability.get("id"))
+                                        .filter_map(serde_json::Value::as_str)
+                                        .take(5)
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    findings.push(SecurityFinding {
+                                        category: "Dependency vulnerabilities".into(),
+                                        severity: "high".into(),
+                                        file: "Dependency manifests".into(),
+                                        description: format!(
+                                            "{} dependency '{}' matched known vulnerability record(s): {}",
+                                            ecosystem,
+                                            name,
+                                            if ids.is_empty() { "unknown ID" } else { &ids }
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if findings.is_empty() {
+                        findings.push(SecurityFinding {
+                            category: "Dependency vulnerabilities".into(),
+                            severity: "low".into(),
+                            file: "Dependency manifests".into(),
+                            description: format!(
+                                "Checked {} declared dependencies; OSV returned no known vulnerability matches.",
+                                dependencies.len()
+                            ),
+                        });
+                    }
+                    findings
+                }
+                Err(error) => vec![SecurityFinding {
+                    category: "Dependency vulnerabilities".into(),
+                    severity: "low".into(),
+                    file: "Dependency manifests".into(),
+                    description: format!(
+                        "The vulnerability response could not be interpreted: {error}"
+                    ),
+                }],
+            },
+            Err(error) => vec![SecurityFinding {
+                category: "Dependency vulnerabilities".into(),
+                severity: "low".into(),
+                file: "Dependency manifests".into(),
+                description: format!("Could not read the vulnerability response: {error}"),
+            }],
+        },
+        Err(error) => vec![SecurityFinding {
+            category: "Dependency vulnerabilities".into(),
+            severity: "low".into(),
+            file: "Dependency manifests".into(),
+            description: format!(
+                "Could not reach OSV for dependency vulnerability checking: {error}"
+            ),
+        }],
+    }
+}
+
 fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
     let skill =
         read_skill_metadata(path).ok_or_else(|| "Could not read skill metadata".to_string())?;
@@ -1198,6 +1478,8 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
         }
     }
 
+    findings.extend(check_dependency_vulnerabilities(path));
+
     let risk_level = if findings.iter().any(|finding| finding.severity == "high") {
         "high"
     } else if findings.iter().any(|finding| finding.severity == "medium") {
@@ -1210,7 +1492,7 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
         skill_name: skill.name,
         risk_level: risk_level.into(),
         findings,
-        disclaimer: "Static checks can produce false positives and cannot prove a skill safe. Dependencies are not checked against a vulnerability database, and no files or scripts were executed.".into(),
+        disclaimer: "Static checks can produce false positives and cannot prove a skill safe. Dependency checks use the public OSV service when network access is available; versions and private dependencies may not be fully represented. No skill files or scripts were executed.".into(),
     })
 }
 
@@ -1640,6 +1922,10 @@ fn known_mcp_config_paths() -> Vec<(String, PathBuf)> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join("AppData").join("Roaming"));
     vec![
+        (
+            "OpenAI Codex".into(),
+            home.join(".codex").join("config.toml"),
+        ),
         ("Claude Code".into(), home.join(".claude.json")),
         (
             "Claude Code settings".into(),
@@ -1671,6 +1957,26 @@ fn known_mcp_config_paths() -> Vec<(String, PathBuf)> {
 
 fn read_mcp_configuration(path: &Path) -> Result<Vec<String>, String> {
     let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    if is_toml_mcp_path(path) {
+        let value: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("Invalid TOML in {}: {error}", path.display()))?;
+        let servers = value.get("mcp_servers").or_else(|| value.get("mcpServers"));
+        return match servers {
+            Some(servers) => {
+                let servers = servers
+                    .as_table()
+                    .ok_or_else(|| "MCP server configuration must be a TOML table".to_string())?;
+                let mut names = servers
+                    .iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect::<Vec<_>>();
+                names.sort();
+                Ok(names)
+            }
+            None => Ok(Vec::new()),
+        };
+    }
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?;
     let Some(root) = value.as_object() else {
@@ -1687,6 +1993,174 @@ fn read_mcp_configuration(path: &Path) -> Result<Vec<String>, String> {
         }
         None => Ok(Vec::new()),
     }
+}
+
+fn read_mcp_server_details(path: &Path, label: &str) -> Result<Vec<McpServerDetail>, String> {
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut details = Vec::new();
+    if is_toml_mcp_path(path) {
+        let document: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("Invalid TOML in {}: {error}", path.display()))?;
+        let servers = document
+            .get("mcp_servers")
+            .or_else(|| document.get("mcpServers"))
+            .and_then(toml_edit::Item::as_table);
+        if let Some(servers) = servers {
+            let mut names = servers
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect::<Vec<_>>();
+            names.sort();
+            for name in names {
+                let server = servers.get(&name).and_then(toml_edit::Item::as_table);
+                details.push(mcp_detail_from_toml(name, server, label));
+            }
+        }
+        return Ok(details);
+    }
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?;
+    if let Some(servers) = value
+        .get("mcpServers")
+        .and_then(serde_json::Value::as_object)
+    {
+        let mut names = servers.keys().cloned().collect::<Vec<_>>();
+        names.sort();
+        for name in names {
+            let server = servers.get(&name).and_then(serde_json::Value::as_object);
+            details.push(mcp_detail_from_json(name, server, label));
+        }
+    }
+    Ok(details)
+}
+
+fn mcp_detail_from_json(
+    name: String,
+    server: Option<&serde_json::Map<String, serde_json::Value>>,
+    label: &str,
+) -> McpServerDetail {
+    let permissions = mcp_permissions_from_json(server);
+    McpServerDetail {
+        name,
+        status: "Configured; connection not tested".into(),
+        tools: Vec::new(),
+        permissions,
+        duplicate: false,
+        compatible_agents: mcp_compatible_agents(label),
+        credential_stored: false,
+    }
+}
+
+fn mcp_detail_from_toml(
+    name: String,
+    server: Option<&toml_edit::Table>,
+    label: &str,
+) -> McpServerDetail {
+    let mut permissions = Vec::new();
+    if let Some(server) = server {
+        for key in [
+            "enabled",
+            "disabled",
+            "allowed_tools",
+            "allowedTools",
+            "permissions",
+        ] {
+            if let Some(value) = server.get(key) {
+                permissions.push(format!("{key}: {}", value));
+            }
+        }
+    }
+    if permissions.is_empty() {
+        permissions.push("No explicit permission policy".into());
+    }
+    McpServerDetail {
+        name,
+        status: "Configured; connection not tested".into(),
+        tools: Vec::new(),
+        permissions,
+        duplicate: false,
+        compatible_agents: mcp_compatible_agents(label),
+        credential_stored: false,
+    }
+}
+
+fn mcp_permissions_from_json(
+    server: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Vec<String> {
+    let mut permissions = Vec::new();
+    if let Some(server) = server {
+        for key in [
+            "enabled",
+            "disabled",
+            "allowedTools",
+            "allowed-tools",
+            "permissions",
+        ] {
+            if let Some(value) = server.get(key) {
+                permissions.push(format!("{key}: {}", value));
+            }
+        }
+    }
+    if permissions.is_empty() {
+        permissions.push("No explicit permission policy".into());
+    }
+    permissions
+}
+
+fn mcp_compatible_agents(label: &str) -> Vec<String> {
+    let lower = label.to_ascii_lowercase();
+    if lower.contains("codex") {
+        vec!["OpenAI Codex".into()]
+    } else if lower.contains("claude") {
+        vec!["Claude Code".into()]
+    } else if lower.contains("cursor") {
+        vec!["Cursor".into()]
+    } else if lower.contains("windsurf") {
+        vec!["Windsurf".into()]
+    } else if lower.contains("cline") {
+        vec!["Cline".into()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn mcp_credential_account(path: &Path, server_name: &str) -> String {
+    format!(
+        "{}|{}",
+        simple_hash(&path.to_string_lossy()).to_string(),
+        server_name
+    )
+}
+
+fn mcp_credential_entry(path: &Path, server_name: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(
+        "Universal Agent Skill Manager",
+        &mcp_credential_account(path, server_name),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn is_toml_mcp_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"))
+}
+
+fn toml_mcp_servers_mut(
+    value: &mut toml_edit::DocumentMut,
+) -> Result<&mut toml_edit::Table, String> {
+    let key = if value.contains_key("mcpServers") {
+        "mcpServers"
+    } else {
+        "mcp_servers"
+    };
+    if !value.contains_key(key) {
+        value[key] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    value[key]
+        .as_table_mut()
+        .ok_or_else(|| "MCP server configuration must be a TOML table".to_string())
 }
 
 fn ensure_registered_mcp_path(path: &Path) -> Result<(), String> {
@@ -1721,6 +2195,15 @@ fn ensure_registered_mcp_path(path: &Path) -> Result<(), String> {
 
 fn backup_and_write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let serialized = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    backup_and_write_contents(path, &serialized)
+}
+
+fn backup_and_write_toml(path: &Path, value: &toml_edit::DocumentMut) -> Result<(), String> {
+    let serialized = value.to_string();
+    backup_and_write_contents(path, serialized.as_bytes())
+}
+
+fn backup_and_write_contents(path: &Path, serialized: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Configuration file has no parent directory".to_string())?;
@@ -1793,14 +2276,49 @@ fn get_mcp_configurations() -> Result<Vec<McpConfiguration>, String> {
             Ok(servers) => (servers, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        let mut server_details = if error.is_none() {
+            read_mcp_server_details(&path, &label).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let duplicate_counts: HashMap<String, usize> =
+            server_details
+                .iter()
+                .fold(HashMap::new(), |mut counts, detail| {
+                    *counts.entry(detail.name.clone()).or_insert(0) += 1;
+                    counts
+                });
+        for detail in &mut server_details {
+            detail.duplicate = duplicate_counts.get(&detail.name).copied().unwrap_or(0) > 1;
+            detail.credential_stored = mcp_credential_entry(&path, &detail.name)
+                .and_then(|entry| {
+                    entry
+                        .get_password()
+                        .map(|_| true)
+                        .map_err(|error| error.to_string())
+                })
+                .unwrap_or(false);
+        }
         configurations.push(McpConfiguration {
             id: format!("{:x}", simple_hash(&path.to_string_lossy())),
             label,
             path: path.to_string_lossy().to_string(),
             servers,
+            server_details,
             custom,
             error,
         });
+    }
+    let mut global_counts: HashMap<String, usize> = HashMap::new();
+    for configuration in &configurations {
+        for detail in &configuration.server_details {
+            *global_counts.entry(detail.name.clone()).or_insert(0) += 1;
+        }
+    }
+    for configuration in &mut configurations {
+        for detail in &mut configuration.server_details {
+            detail.duplicate = global_counts.get(&detail.name).copied().unwrap_or(0) > 1;
+        }
     }
     Ok(configurations)
 }
@@ -1812,7 +2330,7 @@ fn register_mcp_configuration(
 ) -> Result<Vec<McpConfiguration>, String> {
     let path = PathBuf::from(path);
     if !path.is_file() {
-        return Err("Choose an existing MCP JSON configuration file".into());
+        return Err("Choose an existing MCP JSON or TOML configuration file".into());
     }
     if fs::symlink_metadata(&path)
         .map_err(|error| error.to_string())?
@@ -1823,18 +2341,7 @@ fn register_mcp_configuration(
             "Symbolic-link MCP configuration files cannot be registered for editing".into(),
         );
     }
-    let content = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    let value: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|error| format!("Selected file is not valid JSON: {error}"))?;
-    if !value.is_object() {
-        return Err("MCP configuration root must be a JSON object".into());
-    }
-    if value
-        .get("mcpServers")
-        .is_some_and(|servers| !servers.is_object())
-    {
-        return Err("Existing `mcpServers` must be a JSON object".into());
-    }
+    read_mcp_configuration(&path)?;
     db()?
         .execute(
             "INSERT INTO mcp_config_paths(path, label) VALUES (?1, ?2)
@@ -1878,6 +2385,29 @@ fn add_mcp_server(
     }
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
+    if is_toml_mcp_path(&path) {
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let mut value: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
+        let servers = toml_mcp_servers_mut(&mut value)?;
+        if servers.contains_key(name.trim()) {
+            return Err(format!(
+                "MCP server '{}' already exists in this configuration",
+                name.trim()
+            ));
+        }
+        let mut server = toml_edit::Table::new();
+        server.insert("command", toml_edit::value(command.trim()));
+        let mut toml_args = toml_edit::Array::new();
+        for arg in &args {
+            toml_args.push(arg.as_str());
+        }
+        server.insert("args", toml_edit::value(toml_args));
+        servers.insert(name.trim(), toml_edit::Item::Table(server));
+        backup_and_write_toml(&path, &value)?;
+        return get_mcp_configurations();
+    }
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
             .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
@@ -1907,6 +2437,43 @@ fn add_mcp_server(
 }
 
 #[tauri::command]
+fn set_mcp_credential(
+    path: String,
+    server_name: String,
+    secret: String,
+) -> Result<Vec<McpConfiguration>, String> {
+    if secret.is_empty() {
+        return Err("Credential cannot be empty".into());
+    }
+    let path = PathBuf::from(path);
+    ensure_registered_mcp_path(&path)?;
+    if !read_mcp_configuration(&path)?
+        .iter()
+        .any(|name| name == &server_name)
+    {
+        return Err(format!("MCP server '{server_name}' was not found"));
+    }
+    mcp_credential_entry(&path, &server_name)?
+        .set_password(&secret)
+        .map_err(|error| format!("Could not store credential securely: {error}"))?;
+    get_mcp_configurations()
+}
+
+#[tauri::command]
+fn delete_mcp_credential(
+    path: String,
+    server_name: String,
+) -> Result<Vec<McpConfiguration>, String> {
+    let path = PathBuf::from(path);
+    ensure_registered_mcp_path(&path)?;
+    let entry = mcp_credential_entry(&path, &server_name)?;
+    entry
+        .delete_credential()
+        .map_err(|error| format!("Could not remove the stored credential: {error}"))?;
+    get_mcp_configurations()
+}
+
+#[tauri::command]
 fn update_mcp_server(
     path: String,
     name: String,
@@ -1918,6 +2485,25 @@ fn update_mcp_server(
     }
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
+    if is_toml_mcp_path(&path) {
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let mut value: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
+        let servers = toml_mcp_servers_mut(&mut value)?;
+        let server = servers
+            .get_mut(&name)
+            .and_then(toml_edit::Item::as_table_mut)
+            .ok_or_else(|| format!("MCP server '{}' was not found or is not a table", name))?;
+        server.insert("command", toml_edit::value(command.trim()));
+        let mut toml_args = toml_edit::Array::new();
+        for arg in &args {
+            toml_args.push(arg.as_str());
+        }
+        server.insert("args", toml_edit::value(toml_args));
+        backup_and_write_toml(&path, &value)?;
+        return get_mcp_configurations();
+    }
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
             .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
@@ -1945,6 +2531,18 @@ fn update_mcp_server(
 fn remove_mcp_server(path: String, name: String) -> Result<Vec<McpConfiguration>, String> {
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
+    if is_toml_mcp_path(&path) {
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let mut value: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
+        let servers = toml_mcp_servers_mut(&mut value)?;
+        if servers.remove(&name).is_none() {
+            return Err(format!("MCP server '{}' was not found", name));
+        }
+        backup_and_write_toml(&path, &value)?;
+        return get_mcp_configurations();
+    }
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
             .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
@@ -3187,6 +3785,76 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
     ))
 }
 
+#[tauri::command]
+fn get_active_agent() -> Result<ActiveAgent, String> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+$signature = @'
+[DllImport("user32.dll")]
+public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet=CharSet.Unicode)]
+public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder text, int count);
+'@
+$type = Add-Type -MemberDefinition $signature -Name UasmForeground -Namespace Uasm -PassThru
+$hwnd = $type::GetForegroundWindow()
+$title = New-Object System.Text.StringBuilder 512
+$type::GetWindowText($hwnd, $title, $title.Capacity) | Out-Null
+Write-Output $title.ToString()
+"#;
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output();
+        let title = match output {
+            Ok(output) if output.status.success() => {
+                String::from_utf8_lossy(&output.stdout).trim().to_string()
+            }
+            _ => String::new(),
+        };
+        let lower = title.to_ascii_lowercase();
+        let (agent_id, agent_name) = if lower.contains("visual studio code")
+            || lower.contains(" - code")
+            || lower.contains("code - ")
+        {
+            (Some("codex"), "OpenAI Codex")
+        } else if lower.contains("cursor") {
+            (Some("cursor"), "Cursor")
+        } else if lower.contains("windsurf") {
+            (Some("windsurf"), "Windsurf")
+        } else {
+            (None, "")
+        };
+        let application = if title.is_empty() {
+            "Unknown application".into()
+        } else {
+            title.clone()
+        };
+        return Ok(ActiveAgent {
+            application,
+            agent_id: agent_id.map(str::to_string),
+            agent_name: if agent_name.is_empty() {
+                None
+            } else {
+                Some(agent_name.into())
+            },
+            project: title
+                .split(" - ")
+                .next()
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(ActiveAgent {
+            application: "Active application detection is unavailable on this platform".into(),
+            agent_id: None,
+            agent_name: None,
+            project: None,
+        })
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -3235,6 +3903,7 @@ pub fn run() {
             set_skill_shortcut,
             remove_skill_shortcut,
             get_invocation_prompt,
+            get_active_agent,
             get_skill_sources,
             add_skill_source,
             remove_skill_source,
@@ -3251,6 +3920,8 @@ pub fn run() {
             add_mcp_server,
             update_mcp_server,
             remove_mcp_server,
+            set_mcp_credential,
+            delete_mcp_credential,
             get_capability_matrix
         ])
         .run(tauri::generate_context!())
@@ -3277,6 +3948,29 @@ mod tests {
         );
         assert!(github_repo_parts("https://example.com/example/skills").is_err());
         assert!(github_repo_parts("http://github.com/example/skills").is_err());
+    }
+
+    #[test]
+    fn skill_metadata_reads_author_compatibility_and_dependencies() {
+        let root = std::env::temp_dir().join(format!(
+            "uasm-metadata-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("SKILL.md"),
+            "---\nname: Example\nversion: 1.2\nauthor: Test Author\ncompatibility:\n  - Codex\n  - Claude Code\ndependencies: [node, git]\n---\nSkill description",
+        )
+        .unwrap();
+
+        let skill = read_skill_metadata(&root).unwrap();
+        assert_eq!(skill.author.as_deref(), Some("Test Author"));
+        assert_eq!(skill.compatibility, ["Codex", "Claude Code"]);
+        assert_eq!(skill.dependencies, ["node", "git"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3363,6 +4057,65 @@ mod tests {
         let backed_up: serde_json::Value =
             serde_json::from_slice(&fs::read(backup.path()).unwrap()).unwrap();
         assert_eq!(backed_up, original);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mcp_toml_update_preserves_other_settings_and_creates_a_recovery_backup() {
+        let root = std::env::temp_dir().join(format!(
+            "uasm-mcp-toml-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let config_path = root.join("config.toml");
+        let original = "# Keep this note\nother_setting = true\n\n[mcp_servers.example]\ncommand = \"node\"\nargs = [\"--stdio\"]\n\n[mcp_servers.example.env]\nTOKEN = \"secret-value\"\n";
+        fs::write(&config_path, original).unwrap();
+
+        assert_eq!(
+            read_mcp_configuration(&config_path).unwrap(),
+            vec!["example"]
+        );
+        let mut value: toml_edit::DocumentMut = original.parse().unwrap();
+        let servers = toml_mcp_servers_mut(&mut value).unwrap();
+        let server = servers
+            .get_mut("example")
+            .and_then(toml_edit::Item::as_table_mut)
+            .unwrap();
+        server.insert("command", toml_edit::value("new-command"));
+        let mut added_server = toml_edit::Table::new();
+        added_server.insert("command", toml_edit::value("python"));
+        let mut added_args = toml_edit::Array::new();
+        added_args.push("server.py");
+        added_server.insert("args", toml_edit::value(added_args));
+        servers.insert("added", toml_edit::Item::Table(added_server));
+        backup_and_write_toml(&config_path, &value).unwrap();
+
+        let saved_text = fs::read_to_string(&config_path).unwrap();
+        let saved: toml_edit::DocumentMut = saved_text.parse().unwrap();
+        assert_eq!(saved["other_setting"].as_bool(), Some(true));
+        assert_eq!(
+            saved["mcp_servers"]["example"]["command"].as_str(),
+            Some("new-command")
+        );
+        assert_eq!(
+            saved["mcp_servers"]["example"]["env"]["TOKEN"].as_str(),
+            Some("secret-value")
+        );
+        assert_eq!(
+            saved["mcp_servers"]["added"]["command"].as_str(),
+            Some("python")
+        );
+        assert!(saved_text.contains("# Keep this note"));
+        let backup = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().contains("uasm-backup"))
+            .expect("an original configuration backup should exist");
+        assert_eq!(fs::read_to_string(backup.path()).unwrap(), original);
 
         fs::remove_dir_all(root).unwrap();
     }
