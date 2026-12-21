@@ -8,6 +8,7 @@ import "./App.css";
 type Agent = {
   id: string;
   name: string;
+  custom: boolean;
   detected: boolean;
   executableFound: boolean;
   configPath: string | null;
@@ -46,7 +47,9 @@ type SkillShortcut = {
 type ShortcutSettings = {
   launcherAccelerator: string;
   launcherRegistered: boolean;
+  defaultAgentId: string;
   skillShortcuts: SkillShortcut[];
+  skillAgentTargets: Record<string, string>;
 };
 
 type SkillSource = {
@@ -117,9 +120,11 @@ function App() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [syncMode, setSyncMode] = useState<"copy" | "link">("copy");
   const [shortcutSettings, setShortcutSettings] = useState<ShortcutSettings | null>(null);
+  const [defaultAgentDraft, setDefaultAgentDraft] = useState("");
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [launcherSkillId, setLauncherSkillId] = useState("");
   const [launcherAgentId, setLauncherAgentId] = useState("");
@@ -149,6 +154,7 @@ function App() {
     const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
     setShortcutSettings(shortcuts);
     setLauncherShortcutDraft(shortcuts.launcherAccelerator);
+    setDefaultAgentDraft(shortcuts.defaultAgentId);
     setSources(await invoke<SkillSource[]>("get_skill_sources"));
     if (next.initialized) {
       setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
@@ -370,8 +376,12 @@ function App() {
     listen<string>("uasm://launcher-open", async (event) => {
       setLauncherSkillId(event.payload);
       const current = await invoke<AppState>("get_app_state");
+      const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
       setState(current);
-      setLauncherAgentId(current.agents.find((agent) => agent.detected)?.id ?? "");
+      setShortcutSettings(shortcuts);
+      setDefaultAgentDraft(shortcuts.defaultAgentId);
+      const preferredAgentId = shortcuts.skillAgentTargets[event.payload] || shortcuts.defaultAgentId;
+      setLauncherAgentId(current.agents.find((agent) => agent.id === preferredAgentId)?.id ?? current.agents.find((agent) => agent.detected)?.id ?? "");
       setLauncherQuery("");
       setLauncherOpen(true);
     }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
@@ -426,21 +436,50 @@ function App() {
     }
   }
 
-  async function exportSkill(skill: Skill) {
+  async function exportSkills(skills: Skill[]) {
+    if (skills.length === 0) return;
+    const filename = skills.length === 1
+      ? `${skills[0].name.replace(/[\\/:*?"<>|]/g, "-")}.zip`
+      : `${skills.length}-skills.zip`;
     const destination = await save({
-      defaultPath: `${skill.name}.zip`,
+      defaultPath: filename,
       filters: [{ name: "ZIP archive", extensions: ["zip"] }],
     });
     if (!destination) return;
-    setBusy(`Exporting ${skill.name}...`);
+    setBusy(`Exporting ${skills.length === 1 ? skills[0].name : `${skills.length} skills`}...`);
     setError("");
     try {
-      const path = await invoke<string>("export_skill_zip", { skillPath: skill.path, destination });
-      setStatusMessage(`Exported "${skill.name}" to ${path}`);
+      const path = skills.length === 1
+        ? await invoke<string>("export_skill_zip", { skillPath: skills[0].path, destination })
+        : await invoke<string>("export_skill_collection_zip", {
+          skillPaths: skills.map((skill) => skill.path),
+          destination,
+        });
+      setStatusMessage(`Exported ${skills.length === 1 ? `"${skills[0].name}"` : `${skills.length} skills`} to ${path}`);
+      if (skills.length > 1) setSelectedSkillIds([]);
     } catch (reason) {
       setError(String(reason));
     } finally {
       setBusy("");
+    }
+  }
+
+  async function editSkillCategory(skill: Skill) {
+    const category = window.prompt(
+      "Enter a category name. Leave it empty to use the skill's original metadata category.",
+      skill.category,
+    );
+    if (category === null) return;
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("set_skill_category", {
+        skillId: skill.id,
+        category,
+      });
+      setState((current) => current ? { ...current, skills } : current);
+      setStatusMessage(category.trim() ? `Category set to "${category.trim()}".` : "Original metadata category restored.");
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -452,6 +491,24 @@ function App() {
     try {
       const agents = await invoke<Agent[]>("set_agent_skill_directory", { agentId: agent.id, path: result });
       setState((current) => current ? { ...current, agents } : current);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function registerAgent() {
+    const name = window.prompt("Enter the coding agent name:");
+    if (!name?.trim()) return;
+    const path = await open({ directory: true, multiple: false, title: "Choose the agent's skill directory" });
+    if (typeof path !== "string") return;
+    setBusy("Registering agent...");
+    setError("");
+    try {
+      const agents = await invoke<Agent[]>("register_custom_agent", { name, path });
+      setState((current) => current ? { ...current, agents } : current);
+      setStatusMessage(`Registered ${name.trim()}. Skills synced to this directory will be managed by UASM.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -504,6 +561,7 @@ function App() {
     try {
       const skills = await invoke<Skill[]>("remove_skill", { skillPath: skill.path });
       setState((current) => current ? { ...current, skills } : current);
+      setSelectedSkillIds((current) => current.filter((skillId) => skillId !== skill.id));
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -513,7 +571,8 @@ function App() {
 
   function openLauncher(skillId = "") {
     setLauncherSkillId(skillId);
-    setLauncherAgentId(state?.agents.find((agent) => agent.detected)?.id ?? "");
+    const preferredAgentId = (skillId && shortcutSettings?.skillAgentTargets[skillId]) || shortcutSettings?.defaultAgentId;
+    setLauncherAgentId(state?.agents.find((agent) => agent.id === preferredAgentId)?.id ?? state?.agents.find((agent) => agent.detected)?.id ?? "");
     setLauncherQuery("");
     setLauncherOpen(true);
   }
@@ -526,6 +585,28 @@ function App() {
       setShortcutSettings(settings);
       setLauncherShortcutDraft(settings.launcherAccelerator);
       setStatusMessage("Launcher shortcut updated.");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function saveDefaultAgent(agentId: string) {
+    setDefaultAgentDraft(agentId);
+    setError("");
+    try {
+      const settings = await invoke<ShortcutSettings>("set_default_agent", { agentId });
+      setShortcutSettings(settings);
+      setStatusMessage("Default target agent updated.");
+    } catch (reason) {
+      setError(String(reason));
+      setDefaultAgentDraft(shortcutSettings?.defaultAgentId ?? "");
+    }
+  }
+
+  async function saveSkillAgentTarget(skillId: string, agentId: string) {
+    setError("");
+    try {
+      setShortcutSettings(await invoke<ShortcutSettings>("set_skill_agent_target", { skillId, agentId }));
     } catch (reason) {
       setError(String(reason));
     }
@@ -587,6 +668,14 @@ function App() {
       (!query || `${skill.name} ${skill.description} ${skill.category}`.toLowerCase().includes(query))
     );
   }, [state?.skills, search, category]);
+
+  function toggleVisibleSkillSelection() {
+    const visibleIds = visibleSkills.map((skill) => skill.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedSkillIds.includes(id));
+    setSelectedSkillIds((current) => allSelected
+      ? current.filter((id) => !visibleIds.includes(id))
+      : Array.from(new Set([...current, ...visibleIds])));
+  }
 
   if (!state) {
     return <div className="loading"><span className="spinner" />{error || "Loading UASM..."}</div>;
@@ -659,6 +748,11 @@ function App() {
             <h1>{view === "dashboard" ? "Dashboard" : view === "skills" ? "Skill Explorer" : view === "agents" ? "Coding Agents" : view === "shortcuts" ? "Shortcuts" : view === "sources" ? "Skill Sources" : view === "security" ? "Security Center" : view === "mcp" ? "MCP Servers" : view === "capabilities" ? "Capability Explorer" : "Settings"}</h1>
           </div>
           <div className="actions">
+            {view === "skills" && selectedSkillIds.length > 0 && (
+              <button className="secondary" onClick={() => exportSkills((state?.skills ?? []).filter((skill) => selectedSkillIds.includes(skill.id)))} disabled={Boolean(busy)}>
+                Export selected ({selectedSkillIds.length})
+              </button>
+            )}
             <button className="secondary" onClick={importZipUrl} disabled={Boolean(busy)}>Import ZIP URL</button>
             <button className="primary" onClick={importSkill} disabled={Boolean(busy)}>+ Import skill</button>
           </div>
@@ -716,6 +810,9 @@ function App() {
               <select value={category} onChange={(event) => setCategory(event.target.value)}>
                 {categories.map((value) => <option key={value}>{value}</option>)}
               </select>
+              <button className="secondary" onClick={toggleVisibleSkillSelection}>
+                {visibleSkills.length > 0 && visibleSkills.every((skill) => selectedSkillIds.includes(skill.id)) ? "Clear visible selection" : "Select visible"}
+              </button>
             </div>
             {visibleSkills.length === 0 ? (
               <div className="empty large"><strong>No skills match this view</strong><p>Import a folder containing SKILL.md or download a ZIP archive.</p></div>
@@ -723,7 +820,10 @@ function App() {
               <div className="skill-grid">
                 {visibleSkills.map((skill) => (
                   <article className="skill-card" key={skill.id}>
-                    <div className="card-top"><span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span><span className="tag">{skill.category}</span></div>
+                    <div className="card-top">
+                      <span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span>
+                      <span className="card-meta"><span className="tag">{skill.category}</span><label className="skill-select"><input type="checkbox" checked={selectedSkillIds.includes(skill.id)} onChange={() => setSelectedSkillIds((current) => current.includes(skill.id) ? current.filter((id) => id !== skill.id) : [...current, skill.id])} aria-label={`Select ${skill.name} for export`} />Select</label></span>
+                    </div>
                     <h3>{skill.name}</h3>
                     <p>{skill.description}</p>
                     <div className="card-actions">
@@ -731,7 +831,8 @@ function App() {
                       <button className="secondary" onClick={() => openSync(skill)}>Sync</button>
                       <button className="primary" onClick={() => openLauncher(skill.id)}>Invoke</button>
                     </div>
-                    <button className="text-button export-skill" onClick={() => exportSkill(skill)}>Export ZIP</button>
+                    <button className="text-button export-skill" onClick={() => exportSkills([skill])}>Export ZIP</button>
+                    <button className="text-button category-edit" onClick={() => editSkillCategory(skill)}>Edit category</button>
                     <button className="text-button remove-skill" onClick={() => removeSkill(skill)}>Remove from library</button>
                   </article>
                 ))}
@@ -741,31 +842,34 @@ function App() {
         )}
 
         {view === "agents" && (
-          <div className="agent-grid">
-            {state.agents.map((agent) => (
-              <article className="agent-card" key={agent.id}>
-                <div className="agent-card-head">
-                  <span className={agent.detected ? "status-dot on" : "status-dot"} />
-                  <h3>{agent.name}</h3>
-                  <span className={agent.detected ? "tag success" : "tag"}>{agent.detected ? "Detected" : "Not detected"}</span>
-                </div>
-                <dl>
-                  <div><dt>Configuration</dt><dd>{agent.configPath ? "Available" : "Unknown"}</dd></div>
-                  <div><dt>Skills found</dt><dd>{agent.skillCount}</dd></div>
-                  <div><dt>Integration</dt><dd>{agent.supportsNativeSkills ? "Native skill directory" : "Extension storage"}</dd></div>
-                </dl>
-                <div className="path-box" title={agent.skillPath ?? ""}>{agent.manualPath ? "Manual: " : ""}{agent.skillPath || "Not configured"}</div>
-                <button className="secondary wide" onClick={() => configureAgent(agent)}>Configure skill directory</button>
-              </article>
-            ))}
-          </div>
+          <>
+            <div className="panel-heading"><h2>Registered coding agents</h2><button className="primary" onClick={registerAgent}>Register agent</button></div>
+            <div className="agent-grid">
+              {state.agents.map((agent) => (
+                <article className="agent-card" key={agent.id}>
+                  <div className="agent-card-head">
+                    <span className={agent.detected ? "status-dot on" : "status-dot"} />
+                    <h3>{agent.name}</h3>
+                    <span className={agent.detected ? "tag success" : "tag"}>{agent.detected ? "Detected" : "Not detected"}</span>
+                  </div>
+                  <dl>
+                    <div><dt>Configuration</dt><dd>{agent.custom ? "Manual registration" : agent.configPath ? agent.detected ? "Detected" : "Path not detected" : "Unknown"}</dd></div>
+                    <div><dt>Skills found</dt><dd>{agent.skillCount}</dd></div>
+                    <div><dt>Integration</dt><dd>{agent.custom ? "Manual skill directory" : agent.supportsNativeSkills ? "Native skill directory" : "Extension storage"}</dd></div>
+                  </dl>
+                  <div className="path-box" title={agent.skillPath ?? ""}>{agent.manualPath ? "Manual: " : ""}{agent.skillPath || "Not configured"}</div>
+                  <button className="secondary wide" onClick={() => configureAgent(agent)}>Configure skill directory</button>
+                </article>
+              ))}
+            </div>
+          </>
         )}
 
         {view === "shortcuts" && (
           <section className="panel shortcut-panel">
             <div className="panel-heading"><h2>Global skill launcher</h2></div>
             <div className="launcher-config">
-              <p>Open the searchable skill launcher from anywhere with this keyboard shortcut.</p>
+              <p>Open the searchable skill launcher from anywhere with this keyboard shortcut. Choose a default agent, then override it for individual skills when needed.</p>
               {shortcutSettings && !shortcutSettings.launcherRegistered && <div className="alert inline">The global shortcut is not registered (it may conflict with another app). Use “Open launcher” here or choose another shortcut.</div>}
               <div className="shortcut-edit">
                 <input
@@ -777,8 +881,14 @@ function App() {
                 <button className="primary" onClick={saveLauncherShortcut}>Save shortcut</button>
                 <button className="secondary" onClick={() => openLauncher()}>Open launcher</button>
               </div>
+              <label className="default-agent-select">
+                Default target agent
+                <select value={defaultAgentDraft} onChange={(event) => saveDefaultAgent(event.target.value)}>
+                  {state.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.detected ? "" : " (not detected)"}</option>)}
+                </select>
+              </label>
             </div>
-            <div className="panel-heading"><h2>Skill shortcuts</h2></div>
+            <div className="panel-heading"><h2>Skill shortcuts and targets</h2></div>
             {state.skills.length === 0 ? (
               <div className="empty"><strong>No skills available</strong><p>Import a skill to assign it a shortcut.</p></div>
             ) : (
@@ -789,6 +899,14 @@ function App() {
                     <div className="shortcut-row" key={skill.id}>
                       <span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span>
                       <span className="shortcut-skill"><strong>{skill.name}</strong><small>{skill.category}</small></span>
+                      <select
+                        aria-label={`Target agent for ${skill.name}`}
+                        value={shortcutSettings?.skillAgentTargets[skill.id] ?? ""}
+                        onChange={(event) => saveSkillAgentTarget(skill.id, event.target.value)}
+                      >
+                        <option value="">Default target</option>
+                        {state.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                      </select>
                       {binding && <kbd>{binding.accelerator}</kbd>}
                       {binding && !binding.registered && <span className="tag risk-medium">Not registered</span>}
                       <input
@@ -811,7 +929,7 @@ function App() {
         {view === "capabilities" && (
           <section className="panel capability-panel">
             <div className="panel-heading"><h2>Skill availability by agent</h2></div>
-            <p className="security-intro">Installed means a skill folder exists in the configured agent directory. Available means it is only in central storage. Presence does not prove that the agent can load or use the skill; runtime verification is not implemented.</p>
+            <p className="security-intro">Enabled means UASM manages a working integration; Installed means a skill folder exists but is not managed by UASM; Available means it exists only in central storage; Broken means a managed destination is missing. Runtime access is not verified.</p>
             {state.skills.length === 0 ? <div className="empty"><strong>No central skills</strong><p>Import skills to compare agent availability.</p></div> : (
               <div className="table-scroll">
                 <table className="capability-table">

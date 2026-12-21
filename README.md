@@ -17,6 +17,8 @@ UASM can detect and configure the following coding agents on Windows:
 - Continue
 - Goose
 
+You can also register another coding agent by selecting its skill directory. UASM can manage integrations in that directory, but custom agents do not have a verified native invocation adapter; the launcher uses the same review-and-paste prompt flow.
+
 ## Getting started
 
 1. Open Universal Agent Skill Manager.
@@ -32,7 +34,7 @@ A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata
 
 Public GitHub repository and ZIP imports are staged for review before installation. ZIP archives must be provided through HTTPS and are subject to size and file-count limits.
 
-Select **Export ZIP** on a skill card to create a ZIP archive of its files at a location you choose.
+Use **Edit category** on a skill card to assign a custom category without changing the skill files. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 
 ## Synchronizing skills
 
@@ -45,7 +47,7 @@ UASM will not take over a skill directory it does not manage. When a managed cop
 
 ## Invocation and shortcuts
 
-The global launcher opens with its configured keyboard shortcut (default: `Ctrl+Shift+Space`). A skill can also be assigned its own shortcut.
+The global launcher opens with its configured keyboard shortcut (default: `Ctrl+Shift+Space`). Choose a default target agent and override it for individual skills; skills can also be assigned their own shortcuts.
 
 When a skill is invoked, UASM prepares a prompt that references the skill instructions and copies it to the clipboard. The user reviews and pastes the prompt into the selected coding agent; UASM does not send prompts or claim that an agent has loaded a skill.
 
@@ -57,7 +59,7 @@ UASM includes a small catalog of public skill directories and supports custom so
 
 UASM can inspect and edit supported JSON MCP configuration files. Before an edit, it creates a local backup. UASM does not start MCP servers, verify connections, or manage credentials; existing configuration values are preserved but not displayed.
 
-The capability matrix distinguishes skills available in central storage from skill directories detected in an agent's configured path. Directory presence does not verify runtime support.
+The capability matrix distinguishes enabled UASM integrations, installed but unmanaged folders, central-only skills, and broken managed destinations. Directory presence does not verify runtime support.
 
 ## Privacy and storage
 

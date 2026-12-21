@@ -42,7 +42,7 @@ button { cursor: pointer; }
 .content { min-width: 0; padding: 28px 34px 40px; }
 .topbar { display: flex; align-items: center; justify-content: space-between; min-height: 58px; margin-bottom: 24px; }
 .topbar h1 { margin: 0; font-size: 28px; }
-.actions { display: flex; gap: 8px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .primary, .secondary { height: 40px; border-radius: 8px; padding: 0 15px; font-weight: 700; }
 .primary { border: 1px solid #5750d8; background: #625ee7; color: white; }
 .primary:hover { background: #554fd3; }
@@ -77,11 +77,15 @@ button { cursor: pointer; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #bbc3d1; }
 .status-dot.on { background: #22b07d; box-shadow: 0 0 0 3px #dff7ed; }
 
-.toolbar { display: grid; grid-template-columns: minmax(240px, 420px) 160px; gap: 8px; margin-bottom: 16px; }
+.toolbar { display: grid; grid-template-columns: minmax(240px, 1fr) 160px auto; gap: 8px; margin-bottom: 16px; }
 .toolbar input, .toolbar select { height: 42px; border: 1px solid #dfe4ed; border-radius: 8px; background: white; padding: 0 12px; color: #344054; }
+.toolbar button { white-space: nowrap; }
 .skill-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
 .skill-card { min-height: 220px; background: white; border: 1px solid #e5e9f1; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; }
 .card-top { display: flex; justify-content: space-between; align-items: flex-start; }
+.card-meta { display: flex; align-items: center; gap: 8px; }
+.skill-select { display: flex; align-items: center; gap: 4px; color: #69748a; font-size: 11px; }
+.skill-select input { margin: 0; }
 .tag { border-radius: 20px; background: #f0f2f6; color: #69748a; padding: 5px 8px; font-size: 11px; }
 .tag.success { background: #e8f7f0; color: #16825d; }
 .skill-card h3 { margin: 14px 0 7px; font-size: 16px; }
@@ -130,14 +134,18 @@ button { cursor: pointer; }
 .shortcut-edit { display: flex; gap: 8px; }
 .shortcut-edit input, .shortcut-row input { min-width: 140px; height: 40px; border: 1px solid #dfe4ed; border-radius: 8px; padding: 0 10px; }
 .shortcut-edit input { flex: 1; }
+.default-agent-select { display: grid; grid-template-columns: 140px minmax(180px, 260px); align-items: center; gap: 8px; margin-top: 12px; color: #69748a; font-size: 13px; }
+.default-agent-select select, .shortcut-row select { height: 40px; border: 1px solid #dfe4ed; border-radius: 8px; background: white; padding: 0 9px; color: #344054; }
 .shortcut-list { padding: 4px 16px 14px; }
 .shortcut-row { min-height: 62px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #f0f2f6; }
 .shortcut-row:last-child { border-bottom: 0; }
 .shortcut-skill { display: grid; gap: 3px; flex: 1; }
 .shortcut-skill small { color: #98a2b3; }
 .shortcut-row input { width: 150px; }
+.shortcut-row select { width: 155px; }
 .shortcut-row kbd { border: 1px solid #dfe4ed; border-radius: 5px; background: #f6f7fa; padding: 5px 8px; color: #475467; font-size: 11px; }
 .text-button { border: 0; background: transparent; color: #b42318; font-size: 12px; }
+.export-skill, .category-edit { align-self: flex-start; margin-top: 8px; color: #554fd3; }
 .remove-skill { align-self: flex-end; margin-top: 8px; }
 .risk-high { background: #fee4e2; color: #b42318; }
 .risk-medium { background: #fff3d6; color: #9a6700; }
@@ -182,6 +190,8 @@ button { cursor: pointer; }
 .capability-table td:first-child { min-width: 180px; }
 .capability-table td:first-child small { display: block; margin-top: 3px; color: #98a2b3; }
 .capability-installed { background: #e8f7f0; color: #16825d; }
+.capability-enabled { background: #e8f7f0; color: #16825d; }
+.capability-broken { background: #fdecec; color: #b42318; }
 .capability-available { background: #f0f2f6; color: #69748a; }
 .mcp-layout { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(340px, 1.2fr); gap: 14px; align-items: start; }
 .mcp-panel { overflow: hidden; }
@@ -238,4 +248,9 @@ button { cursor: pointer; }
   .source-info { flex-basis: calc(100% - 54px); }
   .mcp-layout { grid-template-columns: 1fr; }
   .mcp-server-row { flex-wrap: wrap; padding: 10px 0; }
+}
+
+@media (max-width: 600px) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) 120px; }
+  .toolbar button { grid-column: 1 / -1; }
 }

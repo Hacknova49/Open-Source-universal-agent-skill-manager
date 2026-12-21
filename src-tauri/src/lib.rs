@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -18,6 +18,7 @@ use zip::ZipArchive;
 struct Agent {
     id: String,
     name: String,
+    custom: bool,
     detected: bool,
     executable_found: bool,
     config_path: Option<String>,
@@ -62,7 +63,9 @@ struct SkillShortcut {
 struct ShortcutSettings {
     launcher_accelerator: String,
     launcher_registered: bool,
+    default_agent_id: String,
     skill_shortcuts: Vec<SkillShortcut>,
+    skill_agent_targets: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -240,9 +243,22 @@ fn db() -> Result<Connection, String> {
             agent_id TEXT PRIMARY KEY,
             path TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS custom_agents (
+            agent_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            skill_path TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS shortcut_bindings (
             skill_id TEXT PRIMARY KEY,
             accelerator TEXT NOT NULL UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS invocation_profiles (
+            skill_id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS skill_category_overrides (
+            skill_id TEXT PRIMARY KEY,
+            category TEXT NOT NULL
          );
          CREATE TABLE IF NOT EXISTS skill_sources (
             id TEXT PRIMARY KEY,
@@ -627,6 +643,28 @@ fn scan_directory(root: &Path) -> Vec<Skill> {
     skills
 }
 
+fn scan_central_skills(root: &Path) -> Result<Vec<Skill>, String> {
+    let mut skills = scan_directory(root);
+    let conn = db()?;
+    let mut statement = conn
+        .prepare("SELECT skill_id, category FROM skill_category_overrides")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    let categories = rows
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(|error| error.to_string())?;
+    for skill in &mut skills {
+        if let Some(category) = categories.get(&skill.id) {
+            skill.category = category.clone();
+        }
+    }
+    Ok(skills)
+}
+
 fn detect_agents() -> Result<Vec<Agent>, String> {
     let conn = db()?;
     let mut manual = HashMap::new();
@@ -663,6 +701,7 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
         result.push(Agent {
             id,
             name,
+            custom: false,
             detected: executable_found || config_exists || skill_exists,
             executable_found,
             config_path: Some(config.to_string_lossy().to_string()),
@@ -670,6 +709,41 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
             manual_path,
             skill_count,
             supports_native_skills: supports,
+        });
+    }
+    let mut statement = conn
+        .prepare("SELECT agent_id, name, skill_path FROM custom_agents ORDER BY name")
+        .map_err(|error| error.to_string())?;
+    let custom_rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    for (id, name, registered_path) in custom_rows {
+        let skill_path = manual.get(&id).cloned().unwrap_or(registered_path);
+        let path = PathBuf::from(&skill_path);
+        let detected = path.is_dir();
+        result.push(Agent {
+            id,
+            name,
+            custom: true,
+            detected,
+            executable_found: false,
+            config_path: None,
+            skill_path: Some(skill_path.clone()),
+            manual_path: Some(skill_path.clone()),
+            skill_count: if detected {
+                scan_directory(&path).len()
+            } else {
+                0
+            },
+            supports_native_skills: false,
         });
     }
     Ok(result)
@@ -697,78 +771,112 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_skill_zip(source: &Path, output: fs::File) -> Result<(), String> {
-    fn collect_files(
-        root: &Path,
-        directory: &Path,
-        files: &mut Vec<PathBuf>,
-    ) -> Result<(), String> {
-        let mut entries = fs::read_dir(directory)
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-            if metadata.file_type().is_symlink() {
-                return Err(format!(
-                    "Skill contains a symbolic link and cannot be exported: {}",
-                    path.display()
-                ));
-            }
-            if metadata.is_dir() {
-                collect_files(root, &path, files)?;
-            } else if metadata.is_file() {
-                files.push(
-                    path.strip_prefix(root)
-                        .map_err(|error| error.to_string())?
-                        .to_path_buf(),
-                );
-            }
+fn collect_zip_files(
+    root: &Path,
+    directory: &Path,
+    prefix: &str,
+    files: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "Skill contains a symbolic link and cannot be exported: {}",
+                path.display()
+            ));
         }
-        Ok(())
+        if metadata.is_dir() {
+            collect_zip_files(root, &path, prefix, files)?;
+        } else if metadata.is_file() {
+            let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            let relative = relative
+                .to_str()
+                .ok_or_else(|| {
+                    format!(
+                        "Skill contains a non-Unicode file name: {}",
+                        relative.display()
+                    )
+                })?
+                .replace('\\', "/");
+            let name = if prefix.is_empty() {
+                relative
+            } else {
+                format!("{prefix}/{relative}")
+            };
+            files.push((name, path));
+        }
     }
+    Ok(())
+}
 
-    let mut files = Vec::new();
-    collect_files(source, source, &mut files)?;
-    files.sort();
+fn write_zip_files(
+    files: &mut [(String, PathBuf)],
+    output: fs::File,
+    collection_metadata: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    files.sort_by(|left, right| left.0.cmp(&right.0));
     let options = zip::write::SimpleFileOptions::default();
     let mut archive = zip::ZipWriter::new(output);
-    for relative in files {
-        let name = relative
-            .to_str()
-            .ok_or_else(|| {
-                format!(
-                    "Skill contains a non-Unicode file name: {}",
-                    relative.display()
-                )
-            })?
-            .replace('\\', "/");
+    for (name, path) in files {
         archive
-            .start_file(name, options)
+            .start_file(name.as_str(), options)
             .map_err(|error| error.to_string())?;
-        let mut file = fs::File::open(source.join(relative)).map_err(|error| error.to_string())?;
+        let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
         std::io::copy(&mut file, &mut archive).map_err(|error| error.to_string())?;
+    }
+    if let Some(metadata) = collection_metadata {
+        archive
+            .start_file("uasm-collection.json", options)
+            .map_err(|error| error.to_string())?;
+        archive
+            .write_all(&serde_json::to_vec_pretty(metadata).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
     }
     archive.finish().map_err(|error| error.to_string())?;
     Ok(())
 }
 
-#[tauri::command]
-fn export_skill_zip(skill_path: String, destination: String) -> Result<String, String> {
-    let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
-    let skill_root = skills_root(&storage);
-    let canonical_root = skill_root
-        .canonicalize()
-        .map_err(|error| format!("Central skill storage is unavailable: {error}"))?;
-    let source = PathBuf::from(skill_path)
-        .canonicalize()
-        .map_err(|error| format!("Skill is unavailable: {error}"))?;
-    if !source.starts_with(canonical_root) || !source.join("SKILL.md").is_file() {
-        return Err("Only a centrally managed skill with a SKILL.md file can be exported".into());
+fn write_skill_zip(source: &Path, output: fs::File) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_zip_files(source, source, "", &mut files)?;
+    write_zip_files(&mut files, output, None)
+}
+
+fn write_skill_collection_zip(
+    skills: &[(String, PathBuf, String)],
+    output: fs::File,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    let mut metadata = Vec::new();
+    for (name, source, category) in skills {
+        collect_zip_files(source, source, name, &mut files)?;
+        let skill = read_skill_metadata(source)
+            .ok_or_else(|| format!("Could not read metadata for skill '{name}'"))?;
+        metadata.push(serde_json::json!({
+            "folder": name,
+            "name": skill.name,
+            "description": skill.description,
+            "category": category,
+            "version": skill.version,
+        }));
     }
-    let destination = PathBuf::from(destination);
+    let manifest = serde_json::json!({
+        "formatVersion": 1,
+        "skills": metadata,
+    });
+    write_zip_files(&mut files, output, Some(&manifest))
+}
+
+fn save_zip_file(
+    destination: &Path,
+    write_archive: impl FnOnce(fs::File) -> Result<(), String>,
+) -> Result<String, String> {
     if destination
         .extension()
         .and_then(|extension| extension.to_str())
@@ -799,15 +907,82 @@ fn export_skill_zip(skill_path: String, destination: String) -> Result<String, S
         .create_new(true)
         .open(&staging)
         .map_err(|error| error.to_string())?;
-    if let Err(error) = write_skill_zip(&source, output) {
+    if let Err(error) = write_archive(output) {
         let _ = fs::remove_file(&staging);
-        return Err(format!("Could not export skill: {error}"));
+        return Err(format!("Could not write ZIP archive: {error}"));
     }
     if let Err(error) = fs::rename(&staging, &destination) {
         let _ = fs::remove_file(&staging);
         return Err(format!("Could not save exported ZIP: {error}"));
     }
     Ok(destination.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn export_skill_zip(skill_path: String, destination: String) -> Result<String, String> {
+    let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
+    let canonical_root = skills_root(&storage)
+        .canonicalize()
+        .map_err(|error| format!("Central skill storage is unavailable: {error}"))?;
+    let source = PathBuf::from(skill_path)
+        .canonicalize()
+        .map_err(|error| format!("Skill is unavailable: {error}"))?;
+    if !source.starts_with(&canonical_root) || !source.join("SKILL.md").is_file() {
+        return Err("Only a centrally managed skill with a SKILL.md file can be exported".into());
+    }
+    save_zip_file(Path::new(&destination), |output| {
+        write_skill_zip(&source, output)
+    })
+}
+
+#[tauri::command]
+fn export_skill_collection_zip(
+    skill_paths: Vec<String>,
+    destination: String,
+) -> Result<String, String> {
+    if skill_paths.is_empty() {
+        return Err("Select at least one skill to export".into());
+    }
+    let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
+    let canonical_root = skills_root(&storage)
+        .canonicalize()
+        .map_err(|error| format!("Central skill storage is unavailable: {error}"))?;
+    let central_skills = scan_central_skills(&skills_root(&storage))?;
+    let mut paths_seen = HashSet::new();
+    let mut names_seen = HashSet::new();
+    let mut skills = Vec::new();
+    for skill_path in skill_paths {
+        let source = PathBuf::from(skill_path)
+            .canonicalize()
+            .map_err(|error| format!("A selected skill is unavailable: {error}"))?;
+        if !source.starts_with(&canonical_root) || !source.join("SKILL.md").is_file() {
+            return Err(
+                "Only centrally managed skills with a SKILL.md file can be exported".into(),
+            );
+        }
+        if !paths_seen.insert(source.clone()) {
+            return Err("A skill was selected more than once".into());
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| "A selected skill has an invalid folder name".to_string())?
+            .to_string_lossy()
+            .to_string();
+        let category = central_skills
+            .iter()
+            .find(|skill| PathBuf::from(&skill.path).canonicalize().ok().as_ref() == Some(&source))
+            .map(|skill| skill.category.clone())
+            .ok_or_else(|| "A selected skill is no longer in central storage".to_string())?;
+        if !names_seen.insert(name.to_lowercase()) {
+            return Err(format!(
+                "More than one selected skill uses the folder name '{name}'"
+            ));
+        }
+        skills.push((name, source, category));
+    }
+    save_zip_file(Path::new(&destination), |output| {
+        write_skill_collection_zip(&skills, output)
+    })
 }
 
 fn safe_destination_name(skill_name: &str) -> String {
@@ -1395,7 +1570,7 @@ fn install_staged_skill(staged_path: String) -> Result<Vec<Skill>, String> {
     copy_directory(&source, &destination)?;
     let report = inspect_skill_path(&destination)?;
     persist_security_report(&report)?;
-    Ok(scan_directory(&skill_storage))
+    Ok(scan_central_skills(&skill_storage)?)
 }
 
 fn persist_security_report(report: &SecurityReport) -> Result<(), String> {
@@ -1414,7 +1589,7 @@ fn persist_security_report(report: &SecurityReport) -> Result<(), String> {
 fn inspect_skill(skill_id: String) -> Result<SecurityReport, String> {
     let storage =
         storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
-    let skill = scan_directory(&skills_root(&storage))
+    let skill = scan_central_skills(&skills_root(&storage))?
         .into_iter()
         .find(|skill| skill.id == skill_id)
         .ok_or_else(|| "The selected skill is not in central storage".to_string())?;
@@ -1427,7 +1602,7 @@ fn inspect_skill(skill_id: String) -> Result<SecurityReport, String> {
 fn get_security_reports() -> Result<Vec<SecurityReport>, String> {
     let storage =
         storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
-    let skills = scan_directory(&skills_root(&storage));
+    let skills = scan_central_skills(&skills_root(&storage))?;
     let conn = db()?;
     let mut statement = conn
         .prepare("SELECT skill_id, risk_level, findings_json FROM security_reports")
@@ -1788,7 +1963,7 @@ fn remove_mcp_server(path: String, name: String) -> Result<Vec<McpConfiguration>
 fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
     let storage =
         storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
-    let skills = scan_directory(&skills_root(&storage));
+    let skills = scan_central_skills(&skills_root(&storage))?;
     let agents = detect_agents()?;
     let conn = db()?;
     let mut entries = Vec::new();
@@ -1807,18 +1982,29 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
                     |row| row.get(0),
                 )
                 .map_err(|error| error.to_string())?;
+            let status = if managed && installed {
+                "enabled"
+            } else if managed {
+                "broken"
+            } else if installed {
+                "installed"
+            } else {
+                "available"
+            };
             entries.push(CapabilityEntry {
                 skill_id: skill.id.clone(),
                 skill_name: skill.name.clone(),
                 agent_id: agent.id.clone(),
                 agent_name: agent.name.clone(),
-                status: if installed { "installed" } else { "available" }.into(),
+                status: status.into(),
                 managed,
-                detail: if installed {
+                detail: if managed && !installed {
+                    "UASM integration is recorded, but its destination is missing or broken; synchronize again to repair it.".into()
+                } else if installed {
                     format!(
-                        "{} at {}",
+                        "{} at {}. Runtime access is not verified.",
                         if managed {
-                            "UASM-managed integration"
+                            "Enabled UASM integration"
                         } else {
                             "Unmanaged skill directory"
                         },
@@ -1836,11 +2022,11 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
 #[tauri::command]
 fn get_app_state() -> Result<AppState, String> {
     let storage = storage_path()?;
-    let skills = storage
-        .as_deref()
-        .map(skills_root)
-        .map(|path| scan_directory(&path))
-        .unwrap_or_default();
+    let skills = if let Some(path) = storage.as_deref() {
+        scan_central_skills(&skills_root(path))?
+    } else {
+        Vec::new()
+    };
     let storage_size_bytes = storage
         .as_deref()
         .map(storage_usage_bytes)
@@ -1862,6 +2048,40 @@ fn set_storage_directory(path: String) -> Result<AppState, String> {
     initialize_storage_layout(&path)?;
     save_storage_path(&path)?;
     get_app_state()
+}
+
+#[tauri::command]
+fn set_skill_category(skill_id: String, category: String) -> Result<Vec<Skill>, String> {
+    let storage =
+        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
+    if !scan_directory(&skills_root(&storage))
+        .iter()
+        .any(|skill| skill.id == skill_id)
+    {
+        return Err("The selected skill is not in central storage".into());
+    }
+    let category = category.trim();
+    if category.chars().count() > 48 || category.chars().any(char::is_control) {
+        return Err(
+            "Category names must be at most 48 characters and contain no control characters".into(),
+        );
+    }
+    let conn = db()?;
+    if category.is_empty() {
+        conn.execute(
+            "DELETE FROM skill_category_overrides WHERE skill_id=?1",
+            [&skill_id],
+        )
+        .map_err(|error| error.to_string())?;
+    } else {
+        conn.execute(
+            "INSERT INTO skill_category_overrides(skill_id, category) VALUES (?1, ?2)
+             ON CONFLICT(skill_id) DO UPDATE SET category=excluded.category",
+            params![skill_id, category],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    scan_central_skills(&skills_root(&storage))
 }
 
 #[tauri::command]
@@ -1898,7 +2118,7 @@ fn move_storage_directory(path: String) -> Result<AppState, String> {
     }
     initialize_storage_layout(&destination)?;
     let target_root = skills_root(&destination);
-    let skills = scan_directory(&old_root);
+    let skills = scan_central_skills(&old_root)?;
     let mut plans = Vec::new();
     for skill in &skills {
         let relative = Path::new(&skill.path)
@@ -1911,17 +2131,17 @@ fn move_storage_directory(path: String) -> Result<AppState, String> {
                 target.display()
             ));
         }
-        plans.push((PathBuf::from(&skill.path), target));
+        plans.push((PathBuf::from(&skill.path), target, skill.id.clone()));
     }
-    for (_, target) in &plans {
+    for (_, target, _) in &plans {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
     }
     let mut created = Vec::new();
-    for (source, target) in plans {
+    for (source, target, _) in &plans {
         created.push(target.clone());
-        if let Err(error) = copy_directory(&source, &target) {
+        if let Err(error) = copy_directory(source, target) {
             for created_path in created.iter().rev() {
                 let _ = fs::remove_dir_all(created_path);
             }
@@ -1930,7 +2150,45 @@ fn move_storage_directory(path: String) -> Result<AppState, String> {
             ));
         }
     }
-    if let Err(error) = save_storage_path(&destination) {
+    let update_result = (|| -> Result<(), String> {
+        let mut connection = db()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        for (_, target, old_skill_id) in &plans {
+            let skill = read_skill_metadata(target).ok_or_else(|| {
+                format!("Could not verify relocated skill at {}", target.display())
+            })?;
+            transaction
+                .execute(
+                    "UPDATE shortcut_bindings SET skill_id=?1 WHERE skill_id=?2",
+                    params![skill.id, old_skill_id],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE security_reports SET skill_id=?1 WHERE skill_id=?2",
+                    params![skill.id, old_skill_id],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE invocation_profiles SET skill_id=?1 WHERE skill_id=?2",
+                    params![skill.id, old_skill_id],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "UPDATE skill_category_overrides SET skill_id=?1 WHERE skill_id=?2",
+                    params![skill.id, old_skill_id],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        save_storage_path(&destination)?;
+        transaction.commit().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = update_result {
+        let _ = save_storage_path(&old_storage);
         for created_path in created.iter().rev() {
             let _ = fs::remove_dir_all(created_path);
         }
@@ -1954,17 +2212,24 @@ fn create_storage_backup() -> Result<String, String> {
     let backup_root = backups.join(format!("uasm-backup-{timestamp}"));
     fs::create_dir_all(&backup_root).map_err(|error| error.to_string())?;
     let result = (|| {
-        for skill in scan_directory(&skills_root) {
+        let mut categories = HashMap::new();
+        for skill in scan_central_skills(&skills_root)? {
             let source = PathBuf::from(&skill.path);
             let relative = source
                 .strip_prefix(&skills_root)
                 .map_err(|error| error.to_string())?;
+            categories.insert(relative.to_string_lossy().to_string(), skill.category);
             let destination = backup_root.join(relative);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             copy_directory(&source, &destination)?;
         }
+        fs::write(
+            backup_root.join("uasm-metadata.json"),
+            serde_json::to_vec_pretty(&categories).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         Ok::<(), String>(())
     })();
     if let Err(error) = result {
@@ -1991,6 +2256,19 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
         );
     }
     let skill_storage = skills_root(&storage);
+    let category_manifest_path = backup.join("uasm-metadata.json");
+    let category_manifest: HashMap<String, String> =
+        match fs::symlink_metadata(&category_manifest_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(error) => return Err(error.to_string()),
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err("Backup category metadata must be a regular file".into());
+            }
+            Ok(_) => serde_json::from_slice(
+                &fs::read(&category_manifest_path).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| format!("Backup category metadata is invalid: {error}"))?,
+        };
     let staged_skills = scan_directory(&backup);
     let mut plans = Vec::new();
     for skill in staged_skills {
@@ -1998,6 +2276,18 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
         let relative = source
             .strip_prefix(&backup)
             .map_err(|error| error.to_string())?;
+        let category = category_manifest
+            .get(&relative.to_string_lossy().to_string())
+            .cloned()
+            .unwrap_or_else(|| skill.category.clone());
+        let category = if category.trim().is_empty() {
+            skill.category.clone()
+        } else {
+            category.trim().to_string()
+        };
+        if category.chars().count() > 48 || category.chars().any(char::is_control) {
+            return Err("Backup contains an invalid category name".into());
+        }
         let destination = skill_storage.join(relative);
         if destination.exists() {
             return Err(format!(
@@ -2005,15 +2295,15 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
                 destination.display()
             ));
         }
-        plans.push((source, destination));
+        plans.push((source, destination, category));
     }
-    for (_, destination) in &plans {
+    for (_, destination, _) in &plans {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
     }
     let mut created = Vec::new();
-    for (source, destination) in plans {
+    for (source, destination, _) in &plans {
         created.push(destination.clone());
         if let Err(error) = copy_directory(&source, &destination) {
             for created_path in created.iter().rev() {
@@ -2023,6 +2313,36 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
                 "Restore failed; previously copied skills were rolled back: {error}"
             ));
         }
+    }
+    let category_result = (|| -> Result<(), String> {
+        let mut connection = db()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        for (_, destination, category) in &plans {
+            let skill = read_skill_metadata(destination).ok_or_else(|| {
+                format!(
+                    "Could not verify restored skill at {}",
+                    destination.display()
+                )
+            })?;
+            transaction
+                .execute(
+                    "INSERT INTO skill_category_overrides(skill_id, category) VALUES (?1, ?2)
+                     ON CONFLICT(skill_id) DO UPDATE SET category=excluded.category",
+                    params![skill.id, category],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = category_result {
+        for created_path in created.iter().rev() {
+            let _ = fs::remove_dir_all(created_path);
+        }
+        return Err(format!(
+            "Restore failed; copied skills were rolled back: {error}"
+        ));
     }
     get_app_state()
 }
@@ -2051,6 +2371,51 @@ fn set_agent_skill_directory(agent_id: String, path: String) -> Result<Vec<Agent
             params![agent_id, path.to_string_lossy().to_string()],
         )
         .map_err(|e| e.to_string())?;
+    detect_agents()
+}
+
+#[tauri::command]
+fn register_custom_agent(name: String, path: String) -> Result<Vec<Agent>, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 80
+        || name.chars().any(char::is_control)
+        || agent_definitions()
+            .iter()
+            .any(|(_, known_name, _, _, _, _)| known_name.eq_ignore_ascii_case(name))
+    {
+        return Err("Enter a unique agent name of 1-80 characters".into());
+    }
+
+    let conn = db()?;
+    let name_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM custom_agents WHERE name=?1 COLLATE NOCASE)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if name_exists {
+        return Err("An agent with that name is already registered".into());
+    }
+
+    let path = PathBuf::from(path);
+    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    if !path.is_dir() {
+        return Err("The selected skill directory is not a folder".into());
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let agent_id = format!("custom-{nonce}");
+    conn.execute(
+        "INSERT INTO custom_agents(agent_id, name, skill_path) VALUES (?1, ?2, ?3)",
+        params![agent_id, name, path.to_string_lossy().to_string()],
+    )
+    .map_err(|error| error.to_string())?;
     detect_agents()
 }
 
@@ -2372,24 +2737,25 @@ fn uninstall_skill(agent_id: String, skill_id: String) -> Result<Vec<Agent>, Str
                 .to_string(),
         );
     }
-    if record.method == "link" {
-        if !is_directory_link_to(&record.path, &source) {
-            return Err(
-                "The recorded symbolic link was changed; UASM left it untouched".to_string(),
-            );
+    match fs::symlink_metadata(&record.path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not verify the integration path: {error}")),
+        Ok(_) if record.method == "link" => {
+            if !is_directory_link_to(&record.path, &source) {
+                return Err(
+                    "The recorded symbolic link was changed; UASM left it untouched".to_string(),
+                );
+            }
+            remove_directory_link(&record.path)?;
         }
-        remove_directory_link(&record.path)?;
-    } else {
-        if !source.is_dir()
-            || !record.path.is_dir()
-            || directory_hash(&record.path)? != record.installed_hash
-        {
-            return Err(
-                "The installed copy has local changes or is missing; UASM left it untouched"
-                    .to_string(),
-            );
+        Ok(_) => {
+            if !record.path.is_dir() || directory_hash(&record.path)? != record.installed_hash {
+                return Err(
+                    "The installed copy has local changes; UASM left it untouched".to_string(),
+                );
+            }
+            fs::remove_dir_all(&record.path).map_err(|error| error.to_string())?;
         }
-        fs::remove_dir_all(&record.path).map_err(|error| error.to_string())?;
     }
     conn.execute(
         "DELETE FROM installations WHERE skill_id=?1 AND agent_id=?2",
@@ -2402,27 +2768,106 @@ fn uninstall_skill(agent_id: String, skill_id: String) -> Result<Vec<Agent>, Str
 }
 
 #[tauri::command]
-fn remove_skill(skill_path: String) -> Result<Vec<Skill>, String> {
+fn remove_skill<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    skill_path: String,
+) -> Result<Vec<Skill>, String> {
     let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
     let path = PathBuf::from(skill_path);
     let skill_storage = skills_root(&storage);
     if !path.starts_with(&skill_storage) {
         return Err("Only centrally managed skills can be removed".to_string());
     }
-    let active_integrations: i64 = db()?
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("The selected skill is not a regular managed directory".into());
+    }
+    let mut conn = db()?;
+    let skill_id = format!("{:x}", simple_hash(&path.to_string_lossy()));
+    let active_integrations: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM installations WHERE skill_id=?1",
-            [simple_hash(&path.to_string_lossy()).to_string()],
+            [&skill_id],
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
     if active_integrations > 0 {
         return Err("Uninstall this skill from its agent integrations before removing it from central storage".to_string());
     }
-    if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|e| e.to_string())?;
+    let previous_shortcut: Option<String> = conn
+        .query_row(
+            "SELECT accelerator FROM shortcut_bindings WHERE skill_id=?1",
+            [&skill_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let manager = app.global_shortcut();
+    if let Some(accelerator) = &previous_shortcut {
+        if manager.is_registered(accelerator.as_str()) {
+            manager
+                .unregister(accelerator.as_str())
+                .map_err(|error| format!("Could not unregister the skill shortcut: {error}"))?;
+        }
     }
-    Ok(scan_directory(&skill_storage))
+    let parent = path
+        .parent()
+        .ok_or_else(|| "The selected skill has no parent directory".to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let tombstone = parent.join(format!(".uasm-remove-{skill_id}-{nonce}"));
+    fs::rename(&path, &tombstone)
+        .map_err(|error| format!("Could not stage skill removal: {error}"))?;
+    let result = (|| -> Result<(), String> {
+        let transaction = conn.transaction().map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM shortcut_bindings WHERE skill_id=?1",
+                [&skill_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM invocation_profiles WHERE skill_id=?1",
+                [&skill_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM security_reports WHERE skill_id=?1",
+                [&skill_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM skill_category_overrides WHERE skill_id=?1",
+                [&skill_id],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        let rollback = fs::rename(&tombstone, &path);
+        if let Some(accelerator) = previous_shortcut {
+            let _ = manager.register(accelerator.as_str());
+        }
+        return Err(format!(
+            "Could not remove the skill from UASM: {error}{}",
+            rollback
+                .err()
+                .map(|rollback| format!("; restoring the skill folder also failed: {rollback}"))
+                .unwrap_or_default()
+        ));
+    }
+    fs::remove_dir_all(&tombstone).map_err(|error| {
+        format!(
+            "Skill was removed from UASM, but cleanup failed at {}: {error}",
+            tombstone.display()
+        )
+    })?;
+    Ok(scan_central_skills(&skill_storage)?)
 }
 
 #[tauri::command]
@@ -2433,6 +2878,25 @@ fn shortcut_settings<R: tauri::Runtime>(
     let launcher_accelerator = configured_launcher_accelerator()?;
     let manager = app.global_shortcut();
     let launcher_registered = manager.is_registered(launcher_accelerator.as_str());
+    let agents = detect_agents()?;
+    let configured_default: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='default_agent_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let default_agent_id = configured_default
+        .filter(|id| agents.iter().any(|agent| &agent.id == id))
+        .or_else(|| {
+            agents
+                .iter()
+                .find(|agent| agent.detected)
+                .or_else(|| agents.first())
+                .map(|agent| agent.id.clone())
+        })
+        .unwrap_or_default();
     let mut statement = conn
         .prepare("SELECT skill_id, accelerator FROM shortcut_bindings ORDER BY skill_id")
         .map_err(|error| error.to_string())?;
@@ -2451,10 +2915,23 @@ fn shortcut_settings<R: tauri::Runtime>(
     for shortcut in &mut skill_shortcuts {
         shortcut.registered = manager.is_registered(shortcut.accelerator.as_str());
     }
+    let mut statement = conn
+        .prepare("SELECT skill_id, agent_id FROM invocation_profiles")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    let skill_agent_targets = rows
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(|error| error.to_string())?;
     Ok(ShortcutSettings {
         launcher_accelerator,
         launcher_registered,
+        default_agent_id,
         skill_shortcuts,
+        skill_agent_targets,
     })
 }
 
@@ -2462,6 +2939,59 @@ fn shortcut_settings<R: tauri::Runtime>(
 fn get_shortcut_settings<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<ShortcutSettings, String> {
+    shortcut_settings(&app)
+}
+
+#[tauri::command]
+fn set_default_agent<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    agent_id: String,
+) -> Result<ShortcutSettings, String> {
+    if !detect_agents()?.iter().any(|agent| agent.id == agent_id) {
+        return Err("Choose a supported coding agent".into());
+    }
+    db()?
+        .execute(
+            "INSERT INTO settings(key, value) VALUES ('default_agent_id', ?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [&agent_id],
+        )
+        .map_err(|error| error.to_string())?;
+    shortcut_settings(&app)
+}
+
+#[tauri::command]
+fn set_skill_agent_target<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    skill_id: String,
+    agent_id: String,
+) -> Result<ShortcutSettings, String> {
+    let storage =
+        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
+    if !scan_central_skills(&skills_root(&storage))?
+        .iter()
+        .any(|skill| skill.id == skill_id)
+    {
+        return Err("The selected skill is not in central storage".into());
+    }
+    if !agent_id.is_empty() && !detect_agents()?.iter().any(|agent| agent.id == agent_id) {
+        return Err("Choose a supported coding agent".into());
+    }
+    let conn = db()?;
+    if agent_id.is_empty() {
+        conn.execute(
+            "DELETE FROM invocation_profiles WHERE skill_id=?1",
+            [&skill_id],
+        )
+        .map_err(|error| error.to_string())?;
+    } else {
+        conn.execute(
+            "INSERT INTO invocation_profiles(skill_id, agent_id) VALUES (?1, ?2)
+             ON CONFLICT(skill_id) DO UPDATE SET agent_id=excluded.agent_id",
+            params![skill_id, agent_id],
+        )
+        .map_err(|error| error.to_string())?;
+    }
     shortcut_settings(&app)
 }
 
@@ -2526,9 +3056,11 @@ fn set_skill_shortcut<R: tauri::Runtime>(
     if accelerator.is_empty() {
         return Err("Enter a keyboard shortcut".to_string());
     }
-    let skills = storage_path()?
-        .map(|path| scan_directory(&skills_root(&path)))
-        .unwrap_or_default();
+    let skills = if let Some(path) = storage_path()? {
+        scan_central_skills(&skills_root(&path))?
+    } else {
+        Vec::new()
+    };
     if !skills.iter().any(|skill| skill.id == skill_id) {
         return Err("The selected skill is not in central storage".to_string());
     }
@@ -2617,7 +3149,7 @@ fn remove_skill_shortcut<R: tauri::Runtime>(
 fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, String> {
     let storage =
         storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
-    let skills = scan_directory(&skills_root(&storage));
+    let skills = scan_central_skills(&skills_root(&storage))?;
     let skill = skills
         .iter()
         .find(|skill| skill.id == skill_id)
@@ -2685,16 +3217,20 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             export_skill_zip,
+            export_skill_collection_zip,
             get_app_state,
             set_storage_directory,
             move_storage_directory,
             create_storage_backup,
             restore_storage_backup,
             set_agent_skill_directory,
+            register_custom_agent,
             sync_skill,
             uninstall_skill,
             remove_skill,
             get_shortcut_settings,
+            set_default_agent,
+            set_skill_agent_target,
             set_launcher_shortcut,
             set_skill_shortcut,
             remove_skill_shortcut,
@@ -2708,6 +3244,7 @@ pub fn run() {
             install_staged_skill,
             inspect_skill,
             get_security_reports,
+            set_skill_category,
             get_mcp_configurations,
             register_mcp_configuration,
             forget_mcp_configuration,
@@ -2884,8 +3421,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("uasm-export-test-{timestamp}"));
         let source = root.join("source");
         let archive_path = root.join("skill.zip");
+        let collection_path = root.join("collection.zip");
         fs::create_dir_all(source.join("nested")).unwrap();
-        fs::write(source.join("SKILL.md"), "# Exportable skill\n").unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: Exportable skill\n---\n# Exportable skill\n",
+        )
+        .unwrap();
         fs::write(source.join("nested").join("notes.txt"), "included").unwrap();
 
         write_skill_zip(&source, fs::File::create(&archive_path).unwrap()).unwrap();
@@ -2895,10 +3437,25 @@ mod tests {
         let mut skill_file = archive.by_name("SKILL.md").unwrap();
         let mut contents = String::new();
         skill_file.read_to_string(&mut contents).unwrap();
-        assert_eq!(contents, "# Exportable skill\n");
+        assert_eq!(
+            contents,
+            "---\nname: Exportable skill\n---\n# Exportable skill\n"
+        );
 
         drop(skill_file);
         drop(archive);
+        write_skill_collection_zip(
+            &[("Exportable".into(), source.clone(), "Development".into())],
+            fs::File::create(&collection_path).unwrap(),
+        )
+        .unwrap();
+        let mut collection = ZipArchive::new(fs::File::open(&collection_path).unwrap()).unwrap();
+        assert!(collection.by_name("Exportable/SKILL.md").is_ok());
+        let manifest: serde_json::Value =
+            serde_json::from_reader(collection.by_name("uasm-collection.json").unwrap()).unwrap();
+        assert_eq!(manifest["skills"][0]["name"], "Exportable skill");
+        assert_eq!(manifest["skills"][0]["category"], "Development");
+        drop(collection);
         fs::remove_dir_all(root).unwrap();
     }
 }
