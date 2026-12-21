@@ -318,12 +318,13 @@ function App() {
       setState(current);
       setShortcutSettings(shortcuts);
       setDefaultAgentDraft(shortcuts.defaultAgentId);
-      const preferredAgentId = shortcuts.skillAgentTargets[event.payload] || shortcuts.defaultAgentId;
+      const skillAgentId = shortcuts.skillAgentTargets[event.payload];
       const detected = await invoke<ActiveAgent>("get_active_agent");
       setActiveAgent(detected);
       setLauncherAgentId(
-        current.agents.find((agent) => agent.id === preferredAgentId)?.id ??
+        current.agents.find((agent) => agent.id === skillAgentId)?.id ??
         current.agents.find((agent) => agent.id === detected.agentId)?.id ??
+        current.agents.find((agent) => agent.id === shortcuts.defaultAgentId)?.id ??
         current.agents.find((agent) => agent.detected)?.id ??
         ""
       );

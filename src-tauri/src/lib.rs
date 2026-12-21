@@ -12,7 +12,11 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Manager};
+use tauri::{
+    Emitter, Manager,
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use zip::ZipArchive;
 
@@ -409,6 +413,8 @@ fn configured_launcher_accelerator() -> Result<String, String> {
     }
 }
 
+static LAST_ACTIVE: Mutex<Option<ActiveAgent>> = Mutex::new(None);
+
 fn handle_shortcut<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     accelerator: &str,
@@ -417,6 +423,17 @@ fn handle_shortcut<R: tauri::Runtime>(
     if event.state() != ShortcutState::Pressed {
         return;
     }
+    let app = app.clone();
+    let accelerator = accelerator.to_string();
+    std::thread::spawn(move || {
+        if let (Ok(active), Ok(mut last)) = (detect_active_agent(), LAST_ACTIVE.lock()) {
+            *last = Some(active);
+        }
+        open_launcher(&app, &accelerator);
+    });
+}
+
+fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, accelerator: &str) {
     let triggered = normalize_accelerator(accelerator);
     if let Ok(launcher) = configured_launcher_accelerator() {
         if triggered == normalize_accelerator(&launcher) {
@@ -495,16 +512,16 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
         (
             "cursor".into(),
             "Cursor".into(),
-            appdata.join("Cursor").join("User"),
-            appdata.join("Cursor").join("User").join("skills"),
+            home.join(".cursor"),
+            home.join(".cursor").join("skills"),
             true,
             Some("cursor"),
         ),
         (
             "windsurf".into(),
             "Windsurf".into(),
-            home.join(".windsurf"),
-            home.join(".windsurf").join("skills"),
+            home.join(".codeium").join("windsurf"),
+            home.join(".codeium").join("windsurf").join("skills"),
             true,
             Some("windsurf"),
         ),
@@ -520,13 +537,8 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
             "cline".into(),
             "Cline".into(),
             appdata.join("Code").join("User"),
-            appdata
-                .join("Code")
-                .join("User")
-                .join("globalStorage")
-                .join("saoudrizwan.claude-dev")
-                .join("skills"),
-            false,
+            home.join(".cline").join("skills"),
+            true,
             None,
         ),
         (
@@ -541,7 +553,7 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
             "goose".into(),
             "Goose".into(),
             appdata.join("Block").join("goose"),
-            appdata.join("Block").join("goose").join("skills"),
+            home.join(".config").join("goose").join("skills"),
             true,
             Some("goose"),
         ),
@@ -593,7 +605,10 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
                             name = value.trim_matches('"').to_string();
                         }
                     }
-                    "description" => description = value.trim_matches('"').to_string(),
+                    "description" if !value.starts_with(['>', '|']) => {
+                        description = value.trim_matches('"').to_string()
+                    }
+                    "description" => description = block_text(frontmatter),
                     "category" => category = value.trim_matches('"').to_string(),
                     "version" => version = Some(value.trim_matches('"').to_string()),
                     "author" => {
@@ -647,6 +662,28 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         compatibility,
         dependencies,
     })
+}
+
+fn block_text(frontmatter: &str) -> String {
+    frontmatter
+        .lines()
+        .skip_while(|line| !line.starts_with("description:"))
+        .skip(1)
+        .take_while(|line| line.starts_with([' ', '\t']) || line.trim().is_empty())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn exact_version(spec: &str) -> Option<&str> {
+    let version = spec.trim().trim_start_matches('=').trim();
+    (version.starts_with(|c: char| c.is_ascii_digit())
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+        && version.split('.').count() >= 3)
+        .then_some(version)
 }
 
 fn parse_metadata_list(value: &str) -> Vec<String> {
@@ -1204,15 +1241,17 @@ fn builtin_sources() -> Vec<SkillSource> {
 }
 
 fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
-    let mut dependencies: Vec<(String, String)> = Vec::new();
+    let mut dependencies: Vec<(String, String, String)> = Vec::new();
     let package_json = path.join("package.json");
     if package_json.is_file() {
         if let Ok(text) = fs::read_to_string(&package_json) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                 for section in ["dependencies", "devDependencies", "peerDependencies"] {
                     if let Some(items) = value.get(section).and_then(serde_json::Value::as_object) {
-                        for name in items.keys() {
-                            dependencies.push(("npm".into(), name.clone()));
+                        for (name, spec) in items {
+                            if let Some(v) = spec.as_str().and_then(exact_version) {
+                                dependencies.push(("npm".into(), name.clone(), v.to_string()));
+                            }
                         }
                     }
                 }
@@ -1223,15 +1262,11 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
     if requirements.is_file() {
         if let Ok(text) = fs::read_to_string(&requirements) {
             for line in text.lines() {
-                let name = line
-                    .find(|character| {
-                        character == '=' || character == '<' || character == '>' || character == '~'
-                    })
-                    .map(|index| &line[..index])
-                    .unwrap_or(line)
-                    .trim();
-                if !name.is_empty() && !name.starts_with('#') {
-                    dependencies.push(("PyPI".into(), name.to_string()));
+                let line = line.split(['#', ';']).next().unwrap_or_default();
+                if let Some((name, spec)) = line.split_once("==") {
+                    if let Some(v) = exact_version(spec) {
+                        dependencies.push(("PyPI".into(), name.trim().to_string(), v.to_string()));
+                    }
                 }
             }
         }
@@ -1242,8 +1277,18 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
             if let Ok(document) = text.parse::<toml_edit::DocumentMut>() {
                 for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
                     if let Some(items) = document.get(section).and_then(toml_edit::Item::as_table) {
-                        for (name, _) in items.iter() {
-                            dependencies.push(("crates.io".into(), name.to_string()));
+                        for (name, item) in items.iter() {
+                            // Plain Cargo versions are ranges; only "=x.y.z" is exact.
+                            let spec = item.as_str().or_else(|| item.get("version")?.as_str());
+                            if let Some(v) =
+                                spec.filter(|s| s.starts_with('=')).and_then(exact_version)
+                            {
+                                dependencies.push((
+                                    "crates.io".into(),
+                                    name.to_string(),
+                                    v.to_string(),
+                                ));
+                            }
                         }
                     }
                 }
@@ -1257,9 +1302,10 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
     }
     let queries = dependencies
         .iter()
-        .map(|(ecosystem, name)| {
+        .map(|(ecosystem, name, version)| {
             serde_json::json!({
-                "package": {"ecosystem": ecosystem, "name": name}
+                "package": {"ecosystem": ecosystem, "name": name},
+                "version": version
             })
         })
         .collect::<Vec<_>>();
@@ -1306,7 +1352,7 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
                                 result.get("vulns").and_then(serde_json::Value::as_array)
                             {
                                 if !vulnerabilities.is_empty() {
-                                    let (ecosystem, name) = &dependencies[index];
+                                    let (ecosystem, name, _) = &dependencies[index];
                                     let ids = vulnerabilities
                                         .iter()
                                         .filter_map(|vulnerability| vulnerability.get("id"))
@@ -1335,7 +1381,7 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
                             severity: "low".into(),
                             file: "Dependency manifests".into(),
                             description: format!(
-                                "Checked {} declared dependencies; OSV returned no known vulnerability matches.",
+                                "Checked {} exactly pinned dependencies (version ranges are not checked); OSV returned no known vulnerability matches.",
                                 dependencies.len()
                             ),
                         });
@@ -4019,6 +4065,13 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
 
 #[tauri::command]
 fn get_active_agent() -> Result<ActiveAgent, String> {
+    match LAST_ACTIVE.lock().ok().and_then(|last| last.clone()) {
+        Some(active) => Ok(active),
+        None => detect_active_agent(),
+    }
+}
+
+fn detect_active_agent() -> Result<ActiveAgent, String> {
     #[cfg(windows)]
     {
         let script = r#"
@@ -4044,12 +4097,7 @@ Write-Output $title.ToString()
             _ => String::new(),
         };
         let lower = title.to_ascii_lowercase();
-        let (agent_id, agent_name) = if lower.contains("visual studio code")
-            || lower.contains(" - code")
-            || lower.contains("code - ")
-        {
-            (Some("codex"), "OpenAI Codex")
-        } else if lower.contains("cursor") {
+        let (agent_id, agent_name) = if lower.contains("cursor") {
             (Some("cursor"), "Cursor")
         } else if lower.contains("windsurf") {
             (Some("windsurf"), "Windsurf")
@@ -4087,9 +4135,28 @@ Write-Output $title.ToString()
     }
 }
 
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
+        .on_window_event(|window, event| {
+            // Keep global shortcuts alive; Quit is in the tray menu.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().tray_by_id("main").is_some() && window.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -4100,6 +4167,19 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            let show = MenuItem::with_id(app, "show", "Open UASM", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let mut tray = TrayIconBuilder::with_id("main")
+                .menu(&Menu::with_items(app, &[&show, &quit])?)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => show_main(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
             update_storage_watcher(app.handle()).map_err(std::io::Error::other)?;
             let settings = shortcut_settings(app.handle()).map_err(std::io::Error::other)?;
             let manager = app.global_shortcut();
@@ -4168,6 +4248,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_descriptions_and_exact_versions_are_parsed() {
+        let text = "name: a\ndescription: >\n  first line\n  second line\nauthor: b";
+        assert_eq!(block_text(text), "first line second line");
+        assert_eq!(exact_version("1.2.3"), Some("1.2.3"));
+        assert_eq!(exact_version("^1.2.3"), None);
+    }
 
     #[test]
     fn nul_byte_does_not_hide_shell_commands() {
