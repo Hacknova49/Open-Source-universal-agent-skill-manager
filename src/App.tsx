@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
 
 type Agent = {
@@ -28,11 +30,84 @@ type Skill = {
 type AppState = {
   initialized: boolean;
   storagePath: string | null;
+  storageSizeBytes: number;
   agents: Agent[];
   skills: Skill[];
 };
 
-type View = "dashboard" | "skills" | "agents";
+type View = "dashboard" | "skills" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
+
+type SkillShortcut = {
+  skillId: string;
+  accelerator: string;
+  registered: boolean;
+};
+
+type ShortcutSettings = {
+  launcherAccelerator: string;
+  launcherRegistered: boolean;
+  skillShortcuts: SkillShortcut[];
+};
+
+type SkillSource = {
+  id: string;
+  name: string;
+  url: string;
+  description: string;
+  category: string;
+  builtIn: boolean;
+};
+
+type SecurityFinding = {
+  category: string;
+  severity: string;
+  file: string;
+  description: string;
+};
+
+type SecurityReport = {
+  skillId: string;
+  skillName: string;
+  riskLevel: string;
+  findings: SecurityFinding[];
+  disclaimer: string;
+};
+
+type StagedSkill = {
+  skill: Skill;
+  securityReport: SecurityReport;
+};
+
+type McpConfiguration = {
+  id: string;
+  label: string;
+  path: string;
+  servers: string[];
+  custom: boolean;
+  error: string | null;
+};
+
+type CapabilityEntry = {
+  skillId: string;
+  skillName: string;
+  agentId: string;
+  agentName: string;
+  status: string;
+  managed: boolean;
+  detail: string;
+};
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(1)} ${units[unitIndex]}`;
+}
 
 function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -44,24 +119,276 @@ function App() {
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [syncMode, setSyncMode] = useState<"copy" | "link">("copy");
+  const [shortcutSettings, setShortcutSettings] = useState<ShortcutSettings | null>(null);
+  const [launcherOpen, setLauncherOpen] = useState(false);
+  const [launcherSkillId, setLauncherSkillId] = useState("");
+  const [launcherAgentId, setLauncherAgentId] = useState("");
+  const [launcherQuery, setLauncherQuery] = useState("");
+  const [shortcutDrafts, setShortcutDrafts] = useState<Record<string, string>>({});
+  const [launcherShortcutDraft, setLauncherShortcutDraft] = useState("");
+  const [statusMessage, setStatusMessage] = useState("");
+  const [sources, setSources] = useState<SkillSource[]>([]);
+  const [sourceName, setSourceName] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [sourceDescription, setSourceDescription] = useState("");
+  const [sourceCategory, setSourceCategory] = useState("Community");
+  const [securityReports, setSecurityReports] = useState<SecurityReport[]>([]);
+  const [activeSecurityReport, setActiveSecurityReport] = useState<SecurityReport | null>(null);
+  const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
+  const [mcpConfigurations, setMcpConfigurations] = useState<McpConfiguration[]>([]);
+  const [selectedMcpPath, setSelectedMcpPath] = useState("");
+  const [mcpName, setMcpName] = useState("");
+  const [mcpCommand, setMcpCommand] = useState("");
+  const [mcpArgs, setMcpArgs] = useState("");
+  const [editingMcpName, setEditingMcpName] = useState("");
+  const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
 
   async function refresh() {
     const next = await invoke<AppState>("get_app_state");
     setState(next);
+    const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
+    setShortcutSettings(shortcuts);
+    setLauncherShortcutDraft(shortcuts.launcherAccelerator);
+    setSources(await invoke<SkillSource[]>("get_skill_sources"));
+    if (next.initialized) {
+      setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+    }
+    const configs = await invoke<McpConfiguration[]>("get_mcp_configurations");
+    setMcpConfigurations(configs);
+    setSelectedMcpPath((current) => current || configs[0]?.path || "");
+  }
+
+  async function createBackup() {
+    setBusy("Creating skill backup...");
+    setError("");
+    try {
+      const path = await invoke<string>("create_storage_backup");
+      setStatusMessage(`Backup created at ${path}`);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function restoreBackup() {
+    const selected = await open({ directory: true, multiple: false, title: "Select a UASM backup folder" });
+    if (typeof selected !== "string") return;
+    if (!window.confirm("Restore skills from this backup? Existing skills will not be overwritten.")) return;
+    setBusy("Restoring backup...");
+    setError("");
+    try {
+      const next = await invoke<AppState>("restore_storage_backup", { backupPath: selected });
+      setState(next);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage("Backup restored.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function registerMcpConfig() {
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title: "Select an existing MCP JSON configuration",
+      filters: [{ name: "JSON configuration", extensions: ["json"] }],
+    });
+    if (typeof selected !== "string") return;
+    setError("");
+    try {
+      const configs = await invoke<McpConfiguration[]>("register_mcp_configuration", { path: selected, label: "" });
+      setMcpConfigurations(configs);
+      setSelectedMcpPath(selected);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function addMcpServer() {
+    if (!selectedMcpPath || !mcpName.trim() || !mcpCommand.trim()) return;
+    const args = mcpArgs.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
+    setError("");
+    try {
+      const configs = await invoke<McpConfiguration[]>("add_mcp_server", {
+        path: selectedMcpPath,
+        name: mcpName.trim(),
+        command: mcpCommand.trim(),
+        args,
+      });
+      setMcpConfigurations(configs);
+      setMcpName("");
+      setMcpCommand("");
+      setMcpArgs("");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function updateMcpServer() {
+    if (!selectedMcpPath || !editingMcpName || !mcpCommand.trim()) return;
+    const args = mcpArgs.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
+    setError("");
+    try {
+      const configs = await invoke<McpConfiguration[]>("update_mcp_server", {
+        path: selectedMcpPath,
+        name: editingMcpName,
+        command: mcpCommand.trim(),
+        args,
+      });
+      setMcpConfigurations(configs);
+      setEditingMcpName("");
+      setMcpCommand("");
+      setMcpArgs("");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeMcpServer(name: string) {
+    if (!selectedMcpPath || !window.confirm(`Remove MCP server "${name}" from this configuration?`)) return;
+    setError("");
+    try {
+      setMcpConfigurations(await invoke<McpConfiguration[]>("remove_mcp_server", { path: selectedMcpPath, name }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function forgetMcpConfig(config: McpConfiguration) {
+    if (!config.custom || !window.confirm(`Stop showing "${config.label}" in UASM? The configuration file will not be deleted.`)) return;
+    setError("");
+    try {
+      const configs = await invoke<McpConfiguration[]>("forget_mcp_configuration", { path: config.path });
+      setMcpConfigurations(configs);
+      setSelectedMcpPath(configs[0]?.path ?? "");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function addSource() {
+    setError("");
+    try {
+      setSources(await invoke<SkillSource[]>("add_skill_source", {
+        name: sourceName,
+        url: sourceUrl,
+        description: sourceDescription,
+        category: sourceCategory,
+      }));
+      setSourceName("");
+      setSourceUrl("");
+      setSourceDescription("");
+      setSourceCategory("Community");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeSource(source: SkillSource) {
+    setError("");
+    try {
+      setSources(await invoke<SkillSource[]>("remove_skill_source", { sourceId: source.id }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function inspectSkill(skill: Skill) {
+    setBusy(`Inspecting ${skill.name}...`);
+    setError("");
+    try {
+      const report = await invoke<SecurityReport>("inspect_skill", { skillId: skill.id });
+      setSecurityReports((current) => [...current.filter((item) => item.skillId !== report.skillId), report]);
+      setActiveSecurityReport(report);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function previewSource(source: SkillSource) {
+    if (!source.url.includes("github.com")) {
+      try {
+        await openUrl(source.url);
+      } catch (reason) {
+        setError(String(reason));
+      }
+      return;
+    }
+    setBusy(`Inspecting ${source.name}...`);
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_github_source", { repositoryUrl: source.url });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function previewCustomRepository() {
+    setBusy("Downloading and inspecting repository...");
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_github_source", { repositoryUrl: sourceUrl });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function installStagedSkill(item: StagedSkill) {
+    if (!window.confirm(`Install "${item.skill.name}" from the inspected repository? Review the findings before continuing.`)) return;
+    setBusy(`Installing ${item.skill.name}...`);
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("install_staged_skill", { stagedPath: item.skill.path });
+      setState((current) => current ? { ...current, skills } : current);
+      setStagedSkills((current) => current.filter((entry) => entry.skill.path !== item.skill.path));
+      setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setView("skills");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
   }
 
   useEffect(() => {
     refresh().catch((reason) => setError(String(reason)));
+    let unlisten: (() => void) | undefined;
+    listen<string>("uasm://launcher-open", async (event) => {
+      setLauncherSkillId(event.payload);
+      const current = await invoke<AppState>("get_app_state");
+      setState(current);
+      setLauncherAgentId(current.agents.find((agent) => agent.detected)?.id ?? "");
+      setLauncherQuery("");
+      setLauncherOpen(true);
+    }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
+    return () => unlisten?.();
   }, []);
 
   async function chooseStorage() {
+    if (state?.initialized && !window.confirm("Choose a destination for the central library? UASM will copy managed skills and keep the old files in place.")) return;
     const result = await open({ directory: true, multiple: false, title: "Choose central skill storage" });
     if (typeof result !== "string") return;
     setBusy("Setting up storage...");
     setError("");
     try {
-      const next = await invoke<AppState>("set_storage_directory", { path: result });
+      const command = state?.initialized ? "move_storage_directory" : "set_storage_directory";
+      const next = await invoke<AppState>(command, { path: result });
       setState(next);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -72,13 +399,11 @@ function App() {
   async function importSkill() {
     const result = await open({ directory: true, multiple: false, title: "Select a skill folder" });
     if (typeof result !== "string") return;
-    setBusy("Importing skill...");
+    setBusy("Inspecting skill...");
     setError("");
     try {
-      const skills = await invoke<Skill[]>("import_skill", { sourcePath: result });
-      await refresh();
-      setState((current) => current ? { ...current, skills } : current);
-      setView("skills");
+      const staged = await invoke<StagedSkill[]>("preview_local_skill", { sourcePath: result });
+      setStagedSkills(staged);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -86,16 +411,32 @@ function App() {
     }
   }
 
-  async function downloadSkill() {
+  async function importZipUrl() {
     const url = window.prompt("Enter a ZIP archive URL containing SKILL.md:");
     if (!url?.trim()) return;
-    setBusy("Downloading skill...");
+    setBusy("Downloading and inspecting skill archive...");
     setError("");
     try {
-      const skills = await invoke<Skill[]>("download_skill", { url: url.trim() });
-      await refresh();
-      setState((current) => current ? { ...current, skills } : current);
-      setView("skills");
+      const staged = await invoke<StagedSkill[]>("preview_skill_archive", { url: url.trim() });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function exportSkill(skill: Skill) {
+    const destination = await save({
+      defaultPath: `${skill.name}.zip`,
+      filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+    });
+    if (!destination) return;
+    setBusy(`Exporting ${skill.name}...`);
+    setError("");
+    try {
+      const path = await invoke<string>("export_skill_zip", { skillPath: skill.path, destination });
+      setStatusMessage(`Exported "${skill.name}" to ${path}`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -134,11 +475,25 @@ function App() {
         mode: syncMode,
       });
       setState((current) => current ? { ...current, agents } : current);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage(`Synchronized "${selectedSkill.name}".`);
       setSelectedSkill(null);
     } catch (reason) {
       setError(String(reason));
     } finally {
       setBusy("");
+    }
+  }
+
+  async function uninstallSkill(skill: Skill, agent: Agent) {
+    if (!window.confirm(`Remove "${skill.name}" from ${agent.name}? UASM will only remove an unchanged integration it manages.`)) return;
+    setError("");
+    try {
+      await invoke<Agent[]>("uninstall_skill", { skillId: skill.id, agentId: agent.id });
+      await refresh();
+      setStatusMessage(`Removed "${skill.name}" from ${agent.name}.`);
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -149,6 +504,70 @@ function App() {
     try {
       const skills = await invoke<Skill[]>("remove_skill", { skillPath: skill.path });
       setState((current) => current ? { ...current, skills } : current);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function openLauncher(skillId = "") {
+    setLauncherSkillId(skillId);
+    setLauncherAgentId(state?.agents.find((agent) => agent.detected)?.id ?? "");
+    setLauncherQuery("");
+    setLauncherOpen(true);
+  }
+
+  async function saveLauncherShortcut() {
+    if (!launcherShortcutDraft.trim()) return;
+    setError("");
+    try {
+      const settings = await invoke<ShortcutSettings>("set_launcher_shortcut", { accelerator: launcherShortcutDraft });
+      setShortcutSettings(settings);
+      setLauncherShortcutDraft(settings.launcherAccelerator);
+      setStatusMessage("Launcher shortcut updated.");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function saveSkillShortcut(skillId: string) {
+    const accelerator = shortcutDrafts[skillId]?.trim();
+    if (!accelerator) return;
+    setError("");
+    try {
+      const settings = await invoke<ShortcutSettings>("set_skill_shortcut", { skillId, accelerator });
+      setShortcutSettings(settings);
+      setShortcutDrafts((current) => ({ ...current, [skillId]: "" }));
+      setStatusMessage("Skill shortcut saved.");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function deleteSkillShortcut(skillId: string) {
+    setError("");
+    try {
+      const settings = await invoke<ShortcutSettings>("remove_skill_shortcut", { skillId });
+      setShortcutSettings(settings);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function copyInvocationPrompt() {
+    if (!launcherSkillId || !launcherAgentId) return;
+    setError("");
+    setBusy("Preparing invocation...");
+    try {
+      const prompt = await invoke<string>("get_invocation_prompt", {
+        skillId: launcherSkillId,
+        agentId: launcherAgentId,
+      });
+      await navigator.clipboard.writeText(prompt);
+      const agentName = state?.agents.find((agent) => agent.id === launcherAgentId)?.name ?? "the selected agent";
+      setLauncherOpen(false);
+      setStatusMessage(`Invocation prompt copied. Paste it into ${agentName}; UASM does not send it automatically.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -170,7 +589,7 @@ function App() {
   }, [state?.skills, search, category]);
 
   if (!state) {
-    return <div className="loading"><span className="spinner" />Loading UASM...</div>;
+    return <div className="loading"><span className="spinner" />{error || "Loading UASM..."}</div>;
   }
 
   if (!state.initialized) {
@@ -206,6 +625,24 @@ function App() {
           <button className={view === "agents" ? "nav-item active" : "nav-item"} onClick={() => setView("agents")}>
             <span>⌘</span> Agents <b>{state.agents.filter((agent) => agent.detected).length}</b>
           </button>
+          <button className={view === "shortcuts" ? "nav-item active" : "nav-item"} onClick={() => setView("shortcuts")}>
+            <span>⌨</span> Shortcuts
+          </button>
+          <button className={view === "sources" ? "nav-item active" : "nav-item"} onClick={() => setView("sources")}>
+            <span>◎</span> Sources
+          </button>
+          <button className={view === "security" ? "nav-item active" : "nav-item"} onClick={() => setView("security")}>
+            <span>◈</span> Security
+          </button>
+          <button className={view === "mcp" ? "nav-item active" : "nav-item"} onClick={() => setView("mcp")}>
+            <span>⛓</span> MCP Servers
+          </button>
+          <button className={view === "capabilities" ? "nav-item active" : "nav-item"} onClick={() => setView("capabilities")}>
+            <span>▤</span> Capabilities
+          </button>
+          <button className={view === "settings" ? "nav-item active" : "nav-item"} onClick={() => setView("settings")}>
+            <span>⚙</span> Settings
+          </button>
         </nav>
         <div className="storage">
           <span>Central storage</span>
@@ -219,15 +656,16 @@ function App() {
         <header className="topbar">
           <div>
             <p className="eyebrow">WORKSPACE</p>
-            <h1>{view === "dashboard" ? "Dashboard" : view === "skills" ? "Skill Explorer" : "Coding Agents"}</h1>
+            <h1>{view === "dashboard" ? "Dashboard" : view === "skills" ? "Skill Explorer" : view === "agents" ? "Coding Agents" : view === "shortcuts" ? "Shortcuts" : view === "sources" ? "Skill Sources" : view === "security" ? "Security Center" : view === "mcp" ? "MCP Servers" : view === "capabilities" ? "Capability Explorer" : "Settings"}</h1>
           </div>
           <div className="actions">
-            <button className="secondary" onClick={downloadSkill} disabled={Boolean(busy)}>Download ZIP</button>
+            <button className="secondary" onClick={importZipUrl} disabled={Boolean(busy)}>Import ZIP URL</button>
             <button className="primary" onClick={importSkill} disabled={Boolean(busy)}>+ Import skill</button>
           </div>
         </header>
 
         {busy && <div className="progress">{busy}</div>}
+        {statusMessage && <div className="notice" role="status">{statusMessage}<button onClick={() => setStatusMessage("")}>×</button></div>}
         {error && <div className="alert inline">{error}<button onClick={() => setError("")}>×</button></div>}
 
         {view === "dashboard" && (
@@ -237,6 +675,7 @@ function App() {
               <article><span>Detected agents</span><strong>{state.agents.filter((agent) => agent.detected).length}</strong></article>
               <article><span>Managed directories</span><strong>{state.agents.filter((agent) => agent.manualPath).length}</strong></article>
             </div>
+            <div className="storage-summary">Storage used <strong>{formatBytes(state.storageSizeBytes)}</strong></div>
             <div className="dashboard-grid">
               <section className="panel">
                 <div className="panel-heading"><h2>Recent skills</h2><button onClick={() => setView("skills")}>View all</button></div>
@@ -245,7 +684,7 @@ function App() {
                 ) : (
                   <div className="skill-list compact">
                     {state.skills.slice(0, 5).map((skill) => (
-                      <button className="skill-row" key={skill.id} onClick={() => openSync(skill)}>
+                      <button className="skill-row" key={skill.id} onClick={() => openLauncher(skill.id)}>
                         <span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span>
                         <span><strong>{skill.name}</strong><small>{skill.category}</small></span>
                         <span className="chevron">›</span>
@@ -253,6 +692,7 @@ function App() {
                     ))}
                   </div>
                 )}
+
               </section>
               <section className="panel">
                 <div className="panel-heading"><h2>Agent status</h2><button onClick={() => setView("agents")}>Configure</button></div>
@@ -287,9 +727,12 @@ function App() {
                     <h3>{skill.name}</h3>
                     <p>{skill.description}</p>
                     <div className="card-actions">
-                      <button className="secondary" onClick={() => removeSkill(skill)}>Remove</button>
-                      <button className="primary" onClick={() => openSync(skill)}>Sync</button>
+                      <button className="secondary" onClick={() => inspectSkill(skill)}>Inspect</button>
+                      <button className="secondary" onClick={() => openSync(skill)}>Sync</button>
+                      <button className="primary" onClick={() => openLauncher(skill.id)}>Invoke</button>
                     </div>
+                    <button className="text-button export-skill" onClick={() => exportSkill(skill)}>Export ZIP</button>
+                    <button className="text-button remove-skill" onClick={() => removeSkill(skill)}>Remove from library</button>
                   </article>
                 ))}
               </div>
@@ -317,7 +760,249 @@ function App() {
             ))}
           </div>
         )}
+
+        {view === "shortcuts" && (
+          <section className="panel shortcut-panel">
+            <div className="panel-heading"><h2>Global skill launcher</h2></div>
+            <div className="launcher-config">
+              <p>Open the searchable skill launcher from anywhere with this keyboard shortcut.</p>
+              {shortcutSettings && !shortcutSettings.launcherRegistered && <div className="alert inline">The global shortcut is not registered (it may conflict with another app). Use “Open launcher” here or choose another shortcut.</div>}
+              <div className="shortcut-edit">
+                <input
+                  aria-label="Global launcher keyboard shortcut"
+                  value={launcherShortcutDraft}
+                  onChange={(event) => setLauncherShortcutDraft(event.target.value)}
+                  placeholder="Ctrl+Shift+Space"
+                />
+                <button className="primary" onClick={saveLauncherShortcut}>Save shortcut</button>
+                <button className="secondary" onClick={() => openLauncher()}>Open launcher</button>
+              </div>
+            </div>
+            <div className="panel-heading"><h2>Skill shortcuts</h2></div>
+            {state.skills.length === 0 ? (
+              <div className="empty"><strong>No skills available</strong><p>Import a skill to assign it a shortcut.</p></div>
+            ) : (
+              <div className="shortcut-list">
+                {state.skills.map((skill) => {
+                  const binding = shortcutSettings?.skillShortcuts.find((item) => item.skillId === skill.id);
+                  return (
+                    <div className="shortcut-row" key={skill.id}>
+                      <span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span>
+                      <span className="shortcut-skill"><strong>{skill.name}</strong><small>{skill.category}</small></span>
+                      {binding && <kbd>{binding.accelerator}</kbd>}
+                      {binding && !binding.registered && <span className="tag risk-medium">Not registered</span>}
+                      <input
+                        aria-label={`Shortcut for ${skill.name}`}
+                        value={shortcutDrafts[skill.id] ?? ""}
+                        onChange={(event) => setShortcutDrafts((current) => ({ ...current, [skill.id]: event.target.value }))}
+                        onKeyDown={(event) => { if (event.key === "Enter") saveSkillShortcut(skill.id); }}
+                        placeholder="Ctrl+Alt+K"
+                      />
+                      <button className="secondary" onClick={() => saveSkillShortcut(skill.id)}>{binding ? "Update" : "Assign"}</button>
+                      {binding && <button className="text-button" onClick={() => deleteSkillShortcut(skill.id)}>Remove</button>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {view === "capabilities" && (
+          <section className="panel capability-panel">
+            <div className="panel-heading"><h2>Skill availability by agent</h2></div>
+            <p className="security-intro">Installed means a skill folder exists in the configured agent directory. Available means it is only in central storage. Presence does not prove that the agent can load or use the skill; runtime verification is not implemented.</p>
+            {state.skills.length === 0 ? <div className="empty"><strong>No central skills</strong><p>Import skills to compare agent availability.</p></div> : (
+              <div className="table-scroll">
+                <table className="capability-table">
+                  <thead><tr><th>Skill</th>{state.agents.map((agent) => <th key={agent.id}>{agent.name}</th>)}</tr></thead>
+                  <tbody>{state.skills.map((skill) => (
+                    <tr key={skill.id}>
+                      <td><strong>{skill.name}</strong><small>{skill.category}</small></td>
+                      {state.agents.map((agent) => {
+                        const entry = capabilities.find((item) => item.skillId === skill.id && item.agentId === agent.id);
+                        return <td key={agent.id}>
+                          <span className={`tag capability-${entry?.status ?? "available"}`} title={entry?.detail}>{entry?.status ?? "available"}</span>
+                          {entry?.managed && <button className="text-button" onClick={() => uninstallSkill(skill, agent)}>Remove</button>}
+                        </td>;
+                      })}
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {view === "mcp" && (
+          <div className="mcp-layout">
+            <section className="panel mcp-panel">
+              <div className="panel-heading"><h2>Configuration files</h2><button onClick={registerMcpConfig}>+ Register JSON config</button></div>
+              <p className="security-intro">UASM detects known JSON MCP configurations. Edits create a local backup. UASM does not start servers, test connections, or display stored environment-variable values.</p>
+              {mcpConfigurations.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON configuration file to manage it.</p></div> : (
+                <div className="mcp-configs">
+                  {mcpConfigurations.map((config) => (
+                    <button className={selectedMcpPath === config.path ? "mcp-config selected" : "mcp-config"} key={config.path} onClick={() => { setSelectedMcpPath(config.path); setEditingMcpName(""); }}>
+                      <span><strong>{config.label}</strong><small>{config.servers.length} configured server(s)</small></span>
+                      {config.error && <span className="tag risk-medium">Read error</span>}
+                      {config.custom && <span className="tag">Custom</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+            {selectedMcpPath && (
+              <section className="panel mcp-panel">
+                <div className="panel-heading"><h2>Servers</h2></div>
+                <div className="mcp-path">{selectedMcpPath}</div>
+                {mcpConfigurations.find((config) => config.path === selectedMcpPath)?.error && <div className="alert inline">{mcpConfigurations.find((config) => config.path === selectedMcpPath)?.error}</div>}
+                <div className="mcp-server-list">
+                  {(mcpConfigurations.find((config) => config.path === selectedMcpPath)?.servers ?? []).map((name) => (
+                    <div className="mcp-server-row" key={name}>
+                      <span><strong>{name}</strong><small>Configured · connection not verified</small></span>
+                      <button className="secondary" onClick={() => { setEditingMcpName(name); setMcpCommand(""); setMcpArgs(""); }}>Edit</button>
+                      <button className="text-button" onClick={() => removeMcpServer(name)}>Remove</button>
+                    </div>
+                  ))}
+                </div>
+                <div className="mcp-form">
+                  <h3>{editingMcpName ? `Edit ${editingMcpName}` : "Add a server"}</h3>
+                  {!editingMcpName && <input value={mcpName} onChange={(event) => setMcpName(event.target.value)} placeholder="Server name" />}
+                  <input value={mcpCommand} onChange={(event) => setMcpCommand(event.target.value)} placeholder="Executable command (e.g. npx)" />
+                  <textarea value={mcpArgs} onChange={(event) => setMcpArgs(event.target.value)} placeholder="Arguments, one per line" rows={3} />
+                  <p>Credentials and environment variables are not entered here. Existing environment settings are preserved when editing a server.</p>
+                  <div className="mcp-form-actions">
+                    <button className="primary" onClick={editingMcpName ? updateMcpServer : addMcpServer} disabled={!mcpCommand.trim() || (!editingMcpName && !mcpName.trim())}>{editingMcpName ? "Save changes" : "Add server"}</button>
+                    {editingMcpName && <button className="secondary" onClick={() => setEditingMcpName("")}>Cancel edit</button>}
+                  </div>
+                </div>
+                {mcpConfigurations.find((config) => config.path === selectedMcpPath)?.custom && <button className="text-button forget-mcp" onClick={() => forgetMcpConfig(mcpConfigurations.find((config) => config.path === selectedMcpPath)!)}>Forget this config</button>}
+              </section>
+            )}
+          </div>
+        )}
+
+        {view === "sources" && (
+          <div className="sources-layout">
+            <section className="panel source-panel">
+              <div className="panel-heading"><h2>Built-in skill sources</h2></div>
+              <div className="source-list">
+                {sources.filter((source) => source.builtIn).map((source) => (
+                  <article className="source-row" key={source.id}>
+                    <span className="source-icon">↗</span>
+                    <span className="source-info"><strong>{source.name}</strong><small>{source.description}</small><button className="source-link" onClick={() => previewSource(source)}>{source.url}</button></span>
+                    <button className="secondary" onClick={() => previewSource(source)}>{source.url.includes("github.com") ? "Preview skills" : "Open directory"}</button>
+                  </article>
+                ))}
+              </div>
+            </section>
+            <section className="panel source-panel">
+              <div className="panel-heading"><h2>Your sources</h2></div>
+              <div className="source-form">
+                <input value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder="Source name" />
+                <input value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} placeholder="Repository or source URL" />
+                <input value={sourceDescription} onChange={(event) => setSourceDescription(event.target.value)} placeholder="Description (optional)" />
+                <div className="source-form-actions">
+                  <input value={sourceCategory} onChange={(event) => setSourceCategory(event.target.value)} placeholder="Category" />
+                  <button className="secondary" onClick={addSource} disabled={!sourceName || !sourceUrl}>Add source</button>
+                  <button className="primary" onClick={previewCustomRepository} disabled={!sourceUrl.includes("github.com")}>Preview GitHub skills</button>
+                </div>
+              </div>
+              <div className="source-list custom-source-list">
+                {sources.filter((source) => !source.builtIn).map((source) => (
+                  <article className="source-row" key={source.id}>
+                    <span className="source-icon">↗</span>
+                    <span className="source-info"><strong>{source.name}</strong><small>{source.description || source.category}</small><button className="source-link" onClick={() => previewSource(source)}>{source.url}</button></span>
+                    <button className="secondary" onClick={() => previewSource(source)}>{source.url.includes("github.com") ? "Preview" : "Open"}</button>
+                    <button className="text-button" onClick={() => removeSource(source)}>Remove</button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {view === "security" && (
+          <section className="panel security-panel">
+            <div className="panel-heading"><h2>Static skill inspection</h2></div>
+            <p className="security-intro">Checks for suspicious instructions, credential patterns, shell commands, network references, and executable files. UASM does not execute skill files.</p>
+            {state.skills.length === 0 ? (
+              <div className="empty"><strong>No skills to inspect</strong><p>Import a skill to get started.</p></div>
+            ) : (
+              <div className="security-list">
+                {state.skills.map((skill) => {
+                  const report = securityReports.find((item) => item.skillId === skill.id);
+                  return (
+                    <div className="security-row" key={skill.id}>
+                      <span className="security-skill"><strong>{skill.name}</strong><small>{report ? `${report.findings.length} finding(s)` : "Not inspected"}</small></span>
+                      {report && <span className={`tag risk-${report.riskLevel}`}>{report.riskLevel} risk</span>}
+                      <button className="secondary" onClick={() => inspectSkill(skill)}>{report ? "Rescan" : "Inspect"}</button>
+                      {report && <button className="text-button" onClick={() => setActiveSecurityReport(report)}>Details</button>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {view === "settings" && (
+          <div className="settings-grid">
+            <section className="panel settings-card">
+              <div className="panel-heading"><h2>Central storage</h2></div>
+              <div className="settings-body">
+                <p>UASM stores the managed skill library and local backups in this location.</p>
+                <div className="settings-path">{state.storagePath}</div>
+                <div className="storage-summary">Storage used <strong>{formatBytes(state.storageSizeBytes)}</strong></div>
+                <button className="secondary wide" onClick={chooseStorage}>Move library to another directory</button>
+              </div>
+            </section>
+            <section className="panel settings-card">
+              <div className="panel-heading"><h2>Backup and restore</h2></div>
+              <div className="settings-body">
+                <p>Backups contain copies of managed skill folders. Restore adds skills without overwriting existing folders.</p>
+                <button className="primary wide" onClick={createBackup} disabled={Boolean(busy)}>Create skill backup</button>
+                <button className="secondary wide" onClick={restoreBackup} disabled={Boolean(busy)}>Restore from backup folder</button>
+              </div>
+            </section>
+          </div>
+        )}
       </section>
+
+      {stagedSkills.length > 0 && (
+        <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setStagedSkills([]); }}>
+          <section className="dialog staged-dialog" role="dialog" aria-modal="true">
+            <div className="dialog-head"><div><p className="eyebrow">REPOSITORY PREVIEW</p><h2>Review skills before installing</h2></div><button onClick={() => setStagedSkills([])}>×</button></div>
+            <p>These repository files were inspected locally. Review findings before choosing which skills to import.</p>
+            <div className="staged-list">
+              {stagedSkills.map((item) => (
+                <article className="staged-item" key={item.skill.path}>
+                  <div className="staged-heading"><strong>{item.skill.name}</strong><span className={`tag risk-${item.securityReport.riskLevel}`}>{item.securityReport.riskLevel} risk</span></div>
+                  <p>{item.skill.description}</p>
+                  {item.securityReport.findings.length === 0 ? <small>No rule matches found; this is not a guarantee of safety.</small> : (
+                    <ul>{item.securityReport.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><strong>{finding.category}:</strong> {finding.description} <small>({finding.file})</small></li>)}</ul>
+                  )}
+                  <button className="primary" onClick={() => installStagedSkill(item)}>Install reviewed skill</button>
+                </article>
+              ))}
+            </div>
+            <p className="launcher-note">{stagedSkills[0]?.securityReport.disclaimer}</p>
+          </section>
+        </div>
+      )}
+
+      {activeSecurityReport && (
+        <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveSecurityReport(null); }}>
+          <section className="dialog security-dialog" role="dialog" aria-modal="true">
+            <div className="dialog-head"><div><p className="eyebrow">SECURITY REPORT</p><h2>{activeSecurityReport.skillName}</h2></div><button onClick={() => setActiveSecurityReport(null)}>×</button></div>
+            <p><span className={`tag risk-${activeSecurityReport.riskLevel}`}>{activeSecurityReport.riskLevel} risk</span> · {activeSecurityReport.findings.length} finding(s)</p>
+            {activeSecurityReport.findings.length === 0 ? <div className="empty report-empty"><strong>No rule matches found</strong><p>This does not guarantee that the skill is safe.</p></div> : (
+              <ul className="report-findings">{activeSecurityReport.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><span className={`tag risk-${finding.severity}`}>{finding.severity}</span><strong>{finding.category}</strong><small>{finding.file}</small><p>{finding.description}</p></li>)}</ul>
+            )}
+            <p className="launcher-note">{activeSecurityReport.disclaimer}</p>
+          </section>
+        </div>
+      )}
 
       {selectedSkill && (
         <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSkill(null); }}>
@@ -339,9 +1024,53 @@ function App() {
             </div>
             <div className="mode">
               <button className={syncMode === "copy" ? "active" : ""} onClick={() => setSyncMode("copy")}><strong>Managed copy</strong><small>Independent, safe copy</small></button>
-              <button className={syncMode === "link" ? "active" : ""} onClick={() => setSyncMode("link")}><strong>Directory junction</strong><small>One local source of truth</small></button>
+              <button className={syncMode === "link" ? "active" : ""} onClick={() => setSyncMode("link")}><strong>Directory symbolic link</strong><small>May require Windows Developer Mode</small></button>
             </div>
             <div className="dialog-actions"><button className="secondary" onClick={() => setSelectedSkill(null)}>Cancel</button><button className="primary" onClick={runSync} disabled={busy !== "" || selectedAgents.length === 0}>Sync skill</button></div>
+          </section>
+        </div>
+      )}
+
+      {launcherOpen && (
+        <div className="overlay launcher-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setLauncherOpen(false); }}>
+          <section className="dialog launcher-dialog" role="dialog" aria-modal="true" aria-label="UASM skill launcher">
+            <div className="dialog-head">
+              <div><p className="eyebrow">UASM SKILL LAUNCHER</p><h2>Choose a skill</h2></div>
+              <button onClick={() => setLauncherOpen(false)} aria-label="Close launcher">×</button>
+            </div>
+            <input
+              autoFocus
+              className="launcher-search"
+              value={launcherQuery}
+              onChange={(event) => setLauncherQuery(event.target.value)}
+              placeholder="Search skills..."
+            />
+            <div className="launcher-results">
+              {state.skills
+                .filter((skill) => `${skill.name} ${skill.description} ${skill.category}`.toLowerCase().includes(launcherQuery.toLowerCase()))
+                .map((skill) => (
+                  <button
+                    className={launcherSkillId === skill.id ? "launcher-skill selected" : "launcher-skill"}
+                    key={skill.id}
+                    onClick={() => setLauncherSkillId(skill.id)}
+                  >
+                    <span className="skill-icon">{skill.name.charAt(0).toUpperCase()}</span>
+                    <span><strong>{skill.name}</strong><small>{skill.description}</small></span>
+                  </button>
+                ))}
+              {state.skills.length === 0 && <div className="empty"><strong>No skills available</strong><p>Import a skill first.</p></div>}
+            </div>
+            <div className="launcher-footer">
+              <label htmlFor="launcher-agent">Target agent</label>
+              <select id="launcher-agent" value={launcherAgentId} onChange={(event) => setLauncherAgentId(event.target.value)}>
+                <option value="">Select an agent...</option>
+                {state.agents.filter((agent) => agent.detected).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+              <button className="primary" onClick={copyInvocationPrompt} disabled={!launcherSkillId || !launcherAgentId || Boolean(busy)}>
+                Copy invocation prompt
+              </button>
+            </div>
+            <p className="launcher-note">UASM prepares the prompt and copies it to your clipboard. Review and paste it into the target agent yourself.</p>
           </section>
         </div>
       )}
