@@ -1,0 +1,119 @@
+export type Agent = {
+  id: string;
+  name: string;
+  custom: boolean;
+  detected: boolean;
+  executableFound: boolean;
+  configPath: string | null;
+  skillPath: string | null;
+  manualPath: string | null;
+  skillCount: number;
+  supportsNativeSkills: boolean;
+};
+
+export type Skill = {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  path: string;
+  source: string;
+  version: string | null;
+  author: string | null;
+  compatibility: string[];
+  dependencies: string[];
+};
+
+export type AppState = {
+  initialized: boolean;
+  storagePath: string | null;
+  storageSizeBytes: number;
+  agents: Agent[];
+  skills: Skill[];
+};
+
+export type View = "dashboard" | "skills" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
+
+export type SkillShortcut = {
+  skillId: string;
+  accelerator: string;
+  registered: boolean;
+};
+
+export type ShortcutSettings = {
+  launcherAccelerator: string;
+  launcherRegistered: boolean;
+  defaultAgentId: string;
+  skillShortcuts: SkillShortcut[];
+  skillAgentTargets: Record<string, string>;
+};
+
+export type SkillSource = {
+  id: string;
+  name: string;
+  url: string;
+  description: string;
+  category: string;
+  builtIn: boolean;
+};
+
+export type GitHubAuthStatus = {
+  tokenStored: boolean;
+};
+
+export type SecurityFinding = {
+  category: string;
+  severity: string;
+  file: string;
+  description: string;
+};
+
+export type SecurityReport = {
+  skillId: string;
+  skillName: string;
+  riskLevel: string;
+  findings: SecurityFinding[];
+  disclaimer: string;
+};
+
+export type StagedSkill = {
+  skill: Skill;
+  securityReport: SecurityReport;
+};
+
+export type McpConfiguration = {
+  id: string;
+  label: string;
+  path: string;
+  servers: string[];
+  serverDetails: McpServerDetail[];
+  custom: boolean;
+  error: string | null;
+};
+
+export type McpServerDetail = {
+  name: string;
+  status: string;
+  tools: string[];
+  permissions: string[];
+  duplicate: boolean;
+  compatibleAgents: string[];
+  credentialStored: boolean;
+};
+
+export type CapabilityEntry = {
+  skillId: string;
+  skillName: string;
+  agentId: string;
+  agentName: string;
+  status: string;
+  managed: boolean;
+  detail: string;
+};
+
+export type ActiveAgent = {
+  application: string;
+  agentId: string | null;
+  agentName: string | null;
+  project: string | null;
+};

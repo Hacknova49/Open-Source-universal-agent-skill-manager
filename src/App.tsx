@@ -4,138 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
-
-type Agent = {
-  id: string;
-  name: string;
-  custom: boolean;
-  detected: boolean;
-  executableFound: boolean;
-  configPath: string | null;
-  skillPath: string | null;
-  manualPath: string | null;
-  skillCount: number;
-  supportsNativeSkills: boolean;
-};
-
-type Skill = {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  path: string;
-  source: string;
-  version: string | null;
-  author: string | null;
-  compatibility: string[];
-  dependencies: string[];
-};
-
-type AppState = {
-  initialized: boolean;
-  storagePath: string | null;
-  storageSizeBytes: number;
-  agents: Agent[];
-  skills: Skill[];
-};
-
-type View = "dashboard" | "skills" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
-
-type SkillShortcut = {
-  skillId: string;
-  accelerator: string;
-  registered: boolean;
-};
-
-type ShortcutSettings = {
-  launcherAccelerator: string;
-  launcherRegistered: boolean;
-  defaultAgentId: string;
-  skillShortcuts: SkillShortcut[];
-  skillAgentTargets: Record<string, string>;
-};
-
-type SkillSource = {
-  id: string;
-  name: string;
-  url: string;
-  description: string;
-  category: string;
-  builtIn: boolean;
-};
-
-type GitHubAuthStatus = {
-  tokenStored: boolean;
-};
-
-type SecurityFinding = {
-  category: string;
-  severity: string;
-  file: string;
-  description: string;
-};
-
-type SecurityReport = {
-  skillId: string;
-  skillName: string;
-  riskLevel: string;
-  findings: SecurityFinding[];
-  disclaimer: string;
-};
-
-type StagedSkill = {
-  skill: Skill;
-  securityReport: SecurityReport;
-};
-
-type McpConfiguration = {
-  id: string;
-  label: string;
-  path: string;
-  servers: string[];
-  serverDetails: McpServerDetail[];
-  custom: boolean;
-  error: string | null;
-};
-
-type McpServerDetail = {
-  name: string;
-  status: string;
-  tools: string[];
-  permissions: string[];
-  duplicate: boolean;
-  compatibleAgents: string[];
-  credentialStored: boolean;
-};
-
-type CapabilityEntry = {
-  skillId: string;
-  skillName: string;
-  agentId: string;
-  agentName: string;
-  status: string;
-  managed: boolean;
-  detail: string;
-};
-
-type ActiveAgent = {
-  application: string;
-  agentId: string | null;
-  agentName: string | null;
-  project: string | null;
-};
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes / 1024;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${value.toFixed(1)} ${units[unitIndex]}`;
-}
+import type { Agent, Skill, AppState, View, ShortcutSettings, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent } from "./types";
+import { exportFileName, formatBytes } from "./utils/format";
 
 function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -569,9 +439,7 @@ function App() {
 
   async function exportSkills(skills: Skill[]) {
     if (skills.length === 0) return;
-    const filename = skills.length === 1
-      ? `${skills[0].name.replace(/[\\/:*?"<>|]/g, "-")}.zip`
-      : `${skills.length}-skills.zip`;
+    const filename = exportFileName(skills.map((skill) => skill.name));
     const destination = await save({
       defaultPath: filename,
       filters: [{ name: "ZIP archive", extensions: ["zip"] }],

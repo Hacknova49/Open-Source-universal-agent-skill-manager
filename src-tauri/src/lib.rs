@@ -1452,8 +1452,18 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
                 });
                 bytes.truncate(1_048_576);
             }
-            if bytes.contains(&0) {
-                continue;
+            if bytes.contains(&0)
+                && ![
+                    "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "woff", "woff2", "ttf",
+                ]
+                .contains(&extension.as_str())
+            {
+                findings.push(SecurityFinding {
+                    category: "Binary content".into(),
+                    severity: "medium".into(),
+                    file: relative_path.to_string_lossy().to_string(),
+                    description: "File contains NUL bytes and needs manual review.".into(),
+                });
             }
             let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
             let mut add = |category: &str, severity: &str, description: &str| {
@@ -4158,6 +4168,28 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_byte_does_not_hide_shell_commands() {
+        let root = std::env::temp_dir().join(format!("uasm-nul-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("SKILL.md"), "---\nname: nul\n---\n").unwrap();
+        fs::write(root.join("run.txt"), b"\0rm -rf /").unwrap();
+        let report = inspect_skill_path(&root).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.category == "Shell commands")
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.category == "Binary content")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn accelerator_normalization_ignores_case_and_whitespace() {
