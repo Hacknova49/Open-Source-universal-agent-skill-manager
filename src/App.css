@@ -212,6 +212,8 @@ button { cursor: pointer; }
 .capability-table td:first-child { min-width: 180px; }
 .capability-table td:first-child small { display: block; margin-top: 3px; color: #98a2b3; }
 .capability-installed { background: #e8f7f0; color: #16825d; }
+.text-button.directory-option { color: #554fd3; }
+.capability-global { background: #e8f7f0; color: #16825d; }
 .capability-enabled { background: #e8f7f0; color: #16825d; }
 .capability-broken { background: #fdecec; color: #b42318; }
 .capability-available { background: #f0f2f6; color: #69748a; }

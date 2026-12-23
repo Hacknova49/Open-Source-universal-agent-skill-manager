@@ -7,6 +7,8 @@ export type Agent = {
   configPath: string | null;
   skillPath: string | null;
   manualPath: string | null;
+  nativePath: string | null;
+  usesGlobalDirectory: boolean;
   skillCount: number;
   supportsNativeSkills: boolean;
 };
@@ -99,6 +101,8 @@ export type McpServerDetail = {
   duplicate: boolean;
   compatibleAgents: string[];
   credentialStored: boolean;
+  command: string | null;
+  args: string[];
 };
 
 export type CapabilityEntry = {

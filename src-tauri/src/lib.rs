@@ -8,7 +8,6 @@ use std::{
     io::{Read, Write},
     net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
-    process::Command,
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +16,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use zip::ZipArchive;
 
 static STORAGE_WATCHER: OnceLock<Mutex<Option<RecommendedWatcher>>> = OnceLock::new();
@@ -72,6 +71,8 @@ struct Agent {
     config_path: Option<String>,
     skill_path: Option<String>,
     manual_path: Option<String>,
+    native_path: Option<String>,
+    uses_global_directory: bool,
     skill_count: usize,
     supports_native_skills: bool,
 }
@@ -178,6 +179,8 @@ struct McpServerDetail {
     duplicate: bool,
     compatible_agents: Vec<String>,
     credential_stored: bool,
+    command: Option<String>,
+    args: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,6 +217,9 @@ struct InstallationRecord {
     central_hash: String,
     installed_hash: String,
 }
+
+/// Settings key: agents without their own choice use the central library directly.
+const GLOBAL_DIRECTORY_DEFAULT: &str = "agents_use_global_directory";
 
 const DEFAULT_LAUNCHER_ACCELERATOR: &str = "Ctrl+Shift+Space";
 
@@ -417,58 +423,86 @@ static LAST_ACTIVE: Mutex<Option<ActiveAgent>> = Mutex::new(None);
 
 fn handle_shortcut<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    accelerator: &str,
+    shortcut: Shortcut,
     event: tauri_plugin_global_shortcut::ShortcutEvent,
 ) {
     if event.state() != ShortcutState::Pressed {
         return;
     }
     let app = app.clone();
-    let accelerator = accelerator.to_string();
     std::thread::spawn(move || {
         if let (Ok(active), Ok(mut last)) = (detect_active_agent(), LAST_ACTIVE.lock()) {
             *last = Some(active);
         }
-        open_launcher(&app, &accelerator);
+        open_launcher(&app, &shortcut);
     });
 }
 
-fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, accelerator: &str) {
-    let triggered = normalize_accelerator(accelerator);
-    if let Ok(launcher) = configured_launcher_accelerator() {
-        if triggered == normalize_accelerator(&launcher) {
-            let _ = app.emit("uasm://launcher-open", String::new());
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
+/// Compares parsed shortcuts, because the plugin formats them differently from
+/// user input ("shift+control+Space" for "Ctrl+Shift+Space").
+fn is_same_shortcut(accelerator: &str, triggered: &Shortcut) -> bool {
+    accelerator
+        .parse::<Shortcut>()
+        .is_ok_and(|shortcut| shortcut == *triggered)
+}
+
+fn skill_for_shortcut(conn: &Connection, triggered: &Shortcut) -> Result<Option<String>, String> {
+    let mut statement = conn
+        .prepare("SELECT skill_id, accelerator FROM shortcut_bindings")
+        .map_err(|error| error.to_string())?;
+    let bindings = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    Ok(bindings
+        .into_iter()
+        .find(|(_, accelerator)| is_same_shortcut(accelerator, triggered))
+        .map(|(skill_id, _)| skill_id))
+}
+
+fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, triggered: &Shortcut) {
+    let is_launcher = configured_launcher_accelerator()
+        .is_ok_and(|launcher| is_same_shortcut(&launcher, triggered));
+    let skill_id = if is_launcher {
+        String::new()
+    } else {
+        match db().and_then(|conn| skill_for_shortcut(&conn, triggered)) {
+            Ok(Some(skill_id)) => skill_id,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("Could not look up the skill shortcut: {error}");
+                return;
             }
-            return;
         }
-    }
-
-    let binding = db().and_then(|conn| {
-        conn.query_row(
-            "SELECT skill_id FROM shortcut_bindings WHERE lower(replace(accelerator, ' ', ''))=?1",
-            [&triggered],
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(|error| error.to_string())
-    });
-    if let Ok(skill_id) = binding {
-        let _ = app.emit("uasm://launcher-open", skill_id);
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+    };
+    let _ = app.emit("uasm://launcher-open", skill_id);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
     }
 }
 
+/// Searches PATH in-process; spawning `where` would flash a console window.
 fn is_executable(name: &str) -> bool {
-    Command::new("where")
-        .arg(name)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let extensions = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+    } else {
+        String::new()
+    };
+    std::env::split_paths(&path).any(|directory| {
+        extensions.split(';').any(|extension| {
+            // symlink_metadata also sees Microsoft Store app execution aliases.
+            fs::symlink_metadata(directory.join(format!("{name}{extension}")))
+                .is_ok_and(|metadata| !metadata.is_dir())
+        })
+    })
 }
 
 fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'static str>)> {
@@ -532,6 +566,14 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
             home.join(".gemini").join("skills"),
             true,
             Some("gemini"),
+        ),
+        (
+            "copilot".into(),
+            "GitHub Copilot".into(),
+            home.join(".copilot"),
+            home.join(".copilot").join("skills"),
+            true,
+            Some("copilot"),
         ),
         (
             "cline".into(),
@@ -863,8 +905,51 @@ fn scan_central_skills(root: &Path) -> Result<Vec<Skill>, String> {
     Ok(skills)
 }
 
+struct AgentDirectory {
+    path: String,
+    manual: Option<String>,
+    global: bool,
+}
+
+/// `saved` is the user's choice for this agent: a path, or an empty string for the
+/// global directory. Resolving it here keeps agents correct when the library moves.
+fn resolve_agent_directory(
+    saved: Option<&str>,
+    global_by_default: bool,
+    library: Option<&Path>,
+    own: &str,
+) -> AgentDirectory {
+    match (saved, library) {
+        (Some(path), _) if !path.is_empty() => AgentDirectory {
+            path: path.to_string(),
+            manual: Some(path.to_string()),
+            global: false,
+        },
+        (saved, Some(library)) if saved.is_some() || global_by_default => AgentDirectory {
+            path: library.to_string_lossy().to_string(),
+            manual: None,
+            global: true,
+        },
+        _ => AgentDirectory {
+            path: own.to_string(),
+            manual: None,
+            global: false,
+        },
+    }
+}
+
 fn detect_agents() -> Result<Vec<Agent>, String> {
     let conn = db()?;
+    let library = storage_path()?.map(|storage| skills_root(&storage));
+    let global_by_default = conn
+        .query_row(
+            "SELECT 1 FROM settings WHERE key=?1",
+            [GLOBAL_DIRECTORY_DEFAULT],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .is_some();
     let mut manual = HashMap::new();
     let mut stmt = conn
         .prepare("SELECT agent_id, path FROM agent_paths")
@@ -880,19 +965,21 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
 
     let mut result = Vec::new();
     for (id, name, config, default_skill, supports, executable) in agent_definitions() {
-        let manual_path = manual.get(&id).cloned();
-        let skill_path = manual_path
-            .clone()
-            .or_else(|| Some(default_skill.to_string_lossy().to_string()));
-        let skill_count = skill_path
-            .as_deref()
-            .map(|p| scan_directory(Path::new(p)).len())
-            .unwrap_or(0);
+        let native_path = default_skill.to_string_lossy().to_string();
+        let directory = resolve_agent_directory(
+            manual.get(&id).map(String::as_str),
+            global_by_default,
+            library.as_deref(),
+            &native_path,
+        );
+        let skill_count = scan_directory(Path::new(&directory.path)).len();
         let config_exists = config.exists();
-        let skill_exists = skill_path
-            .as_deref()
-            .map(|p| Path::new(p).exists())
-            .unwrap_or(false);
+        // The global directory always exists, so it says nothing about this agent.
+        let skill_exists = if directory.global {
+            default_skill.exists()
+        } else {
+            Path::new(&directory.path).exists()
+        };
         let executable_found = executable
             .map(is_executable)
             .unwrap_or_else(|| config_exists);
@@ -903,8 +990,10 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
             detected: executable_found || config_exists || skill_exists,
             executable_found,
             config_path: Some(config.to_string_lossy().to_string()),
-            skill_path,
-            manual_path,
+            skill_path: Some(directory.path),
+            manual_path: directory.manual,
+            native_path: Some(native_path),
+            uses_global_directory: directory.global,
             skill_count,
             supports_native_skills: supports,
         });
@@ -924,8 +1013,13 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     for (id, name, registered_path) in custom_rows {
-        let skill_path = manual.get(&id).cloned().unwrap_or(registered_path);
-        let path = PathBuf::from(&skill_path);
+        let directory = resolve_agent_directory(
+            manual.get(&id).map(String::as_str),
+            false,
+            library.as_deref(),
+            &registered_path,
+        );
+        let path = PathBuf::from(&directory.path);
         let detected = path.is_dir();
         result.push(Agent {
             id,
@@ -934,8 +1028,10 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
             detected,
             executable_found: false,
             config_path: None,
-            skill_path: Some(skill_path.clone()),
-            manual_path: Some(skill_path.clone()),
+            manual_path: (!directory.global).then(|| directory.path.clone()),
+            skill_path: Some(directory.path),
+            native_path: None,
+            uses_global_directory: directory.global,
             skill_count: if detected {
                 scan_directory(&path).len()
             } else {
@@ -2172,6 +2268,10 @@ fn known_mcp_config_paths() -> Vec<(String, PathBuf)> {
         ),
         ("Cursor".into(), home.join(".cursor").join("mcp.json")),
         (
+            "GitHub Copilot".into(),
+            home.join(".copilot").join("mcp-config.json"),
+        ),
+        (
             "Windsurf".into(),
             home.join(".codeium")
                 .join("windsurf")
@@ -2284,6 +2384,23 @@ fn mcp_detail_from_json(
         duplicate: false,
         compatible_agents: mcp_compatible_agents(label),
         credential_stored: false,
+        command: server
+            .and_then(|server| server.get("command"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        args: server
+            .and_then(|server| server.get("args"))
+            .and_then(serde_json::Value::as_array)
+            .map(|args| {
+                args.iter()
+                    .map(|arg| {
+                        arg.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| arg.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -2317,6 +2434,23 @@ fn mcp_detail_from_toml(
         duplicate: false,
         compatible_agents: mcp_compatible_agents(label),
         credential_stored: false,
+        command: server
+            .and_then(|server| server.get("command"))
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_string),
+        args: server
+            .and_then(|server| server.get("args"))
+            .and_then(toml_edit::Item::as_array)
+            .map(|args| {
+                args.iter()
+                    .map(|arg| {
+                        arg.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| arg.to_string().trim().to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -2351,6 +2485,8 @@ fn mcp_compatible_agents(label: &str) -> Vec<String> {
         vec!["Claude Code".into()]
     } else if lower.contains("cursor") {
         vec!["Cursor".into()]
+    } else if lower.contains("copilot") {
+        vec!["GitHub Copilot".into()]
     } else if lower.contains("windsurf") {
         vec!["Windsurf".into()]
     } else if lower.contains("cline") {
@@ -2754,7 +2890,8 @@ fn update_mcp_server(
     path: String,
     name: String,
     command: String,
-    args: Vec<String>,
+    // None leaves the configured arguments unchanged.
+    args: Option<Vec<String>>,
 ) -> Result<Vec<McpConfiguration>, String> {
     if command.trim().is_empty() {
         return Err("Server executable command is required".into());
@@ -2772,11 +2909,13 @@ fn update_mcp_server(
             .and_then(toml_edit::Item::as_table_mut)
             .ok_or_else(|| format!("MCP server '{}' was not found or is not a table", name))?;
         server.insert("command", toml_edit::value(command.trim()));
-        let mut toml_args = toml_edit::Array::new();
-        for arg in &args {
-            toml_args.push(arg.as_str());
+        if let Some(args) = &args {
+            let mut toml_args = toml_edit::Array::new();
+            for arg in args {
+                toml_args.push(arg.as_str());
+            }
+            server.insert("args", toml_edit::value(toml_args));
         }
-        server.insert("args", toml_edit::value(toml_args));
         backup_and_write_toml(&path, &value)?;
         return get_mcp_configurations();
     }
@@ -2795,10 +2934,12 @@ fn update_mcp_server(
         "command".into(),
         serde_json::Value::String(command.trim().into()),
     );
-    server.insert(
-        "args".into(),
-        serde_json::to_value(args).map_err(|error| error.to_string())?,
-    );
+    if let Some(args) = args {
+        server.insert(
+            "args".into(),
+            serde_json::to_value(args).map_err(|error| error.to_string())?,
+        );
+    }
     backup_and_write_json(&path, &value)?;
     get_mcp_configurations()
 }
@@ -2848,6 +2989,7 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
                 .skill_path
                 .as_ref()
                 .map(|path| PathBuf::from(path).join(skill_dir_name));
+            let global = agent.uses_global_directory;
             let installed = installed_path.as_ref().is_some_and(|path| path.exists());
             let managed: bool = conn
                 .query_row(
@@ -2856,7 +2998,9 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
                     |row| row.get(0),
                 )
                 .map_err(|error| error.to_string())?;
-            let status = if managed && installed {
+            let status = if global {
+                "global"
+            } else if managed && installed {
                 "enabled"
             } else if managed {
                 "broken"
@@ -2872,7 +3016,9 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
                 agent_name: agent.name.clone(),
                 status: status.into(),
                 managed,
-                detail: if managed && !installed {
+                detail: if global {
+                    "This agent is set to the global skill directory, so no separate copy is needed. Runtime access is not verified.".into()
+                } else if managed && !installed {
                     "UASM integration is recorded, but its destination is missing or broken; synchronize again to repair it.".into()
                 } else if installed {
                     format!(
@@ -2920,6 +3066,15 @@ fn get_app_state() -> Result<AppState, String> {
 fn set_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState, String> {
     let path = PathBuf::from(path);
     initialize_storage_layout(&path)?;
+    // Skip agents that already have managed copies, for example when setup runs again
+    // because the previous library is missing; their recorded paths must not change.
+    db()?
+        .execute(
+            "INSERT OR IGNORE INTO settings(key, value)
+             SELECT ?1, '1' WHERE NOT EXISTS (SELECT 1 FROM installations)",
+            [GLOBAL_DIRECTORY_DEFAULT],
+        )
+        .map_err(|error| error.to_string())?;
     save_storage_path(&path)?;
     update_storage_watcher(&app)?;
     get_app_state()
@@ -2959,6 +3114,31 @@ fn set_skill_category(skill_id: String, category: String) -> Result<Vec<Skill>, 
     scan_central_skills(&skills_root(&storage))
 }
 
+/// Plans (source, target, current skill ID) for each skill. `old_root` must be the
+/// configured path, not a canonicalized one: skill IDs are hashes of the path text,
+/// and Windows canonicalization adds a `\\?\` prefix that would change them.
+fn relocation_plans(
+    old_root: &Path,
+    target_root: &Path,
+) -> Result<Vec<(PathBuf, PathBuf, String)>, String> {
+    let mut plans = Vec::new();
+    for skill in scan_directory(old_root) {
+        let source = PathBuf::from(&skill.path);
+        let relative = source
+            .strip_prefix(old_root)
+            .map_err(|error| error.to_string())?;
+        let target = target_root.join(relative);
+        if target.exists() {
+            return Err(format!(
+                "Storage move stopped because '{}' already exists at the destination",
+                target.display()
+            ));
+        }
+        plans.push((source, target, skill.id));
+    }
+    Ok(plans)
+}
+
 #[tauri::command]
 fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState, String> {
     let old_storage =
@@ -2993,21 +3173,7 @@ fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppStat
     }
     initialize_storage_layout(&destination)?;
     let target_root = skills_root(&destination);
-    let skills = scan_central_skills(&old_root)?;
-    let mut plans = Vec::new();
-    for skill in &skills {
-        let relative = Path::new(&skill.path)
-            .strip_prefix(&old_root)
-            .map_err(|error| error.to_string())?;
-        let target = target_root.join(relative);
-        if target.exists() {
-            return Err(format!(
-                "Storage move stopped because '{}' already exists at the destination",
-                target.display()
-            ));
-        }
-        plans.push((PathBuf::from(&skill.path), target, skill.id.clone()));
-    }
+    let plans = relocation_plans(&skills_root(&old_storage), &target_root)?;
     for (_, target, _) in &plans {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -3036,25 +3202,25 @@ fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppStat
             })?;
             transaction
                 .execute(
-                    "UPDATE shortcut_bindings SET skill_id=?1 WHERE skill_id=?2",
+                    "UPDATE OR REPLACE shortcut_bindings SET skill_id=?1 WHERE skill_id=?2",
                     params![skill.id, old_skill_id],
                 )
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
-                    "UPDATE security_reports SET skill_id=?1 WHERE skill_id=?2",
+                    "UPDATE OR REPLACE security_reports SET skill_id=?1 WHERE skill_id=?2",
                     params![skill.id, old_skill_id],
                 )
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
-                    "UPDATE invocation_profiles SET skill_id=?1 WHERE skill_id=?2",
+                    "UPDATE OR REPLACE invocation_profiles SET skill_id=?1 WHERE skill_id=?2",
                     params![skill.id, old_skill_id],
                 )
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
-                    "UPDATE skill_category_overrides SET skill_id=?1 WHERE skill_id=?2",
+                    "UPDATE OR REPLACE skill_category_overrides SET skill_id=?1 WHERE skill_id=?2",
                     params![skill.id, old_skill_id],
                 )
                 .map_err(|error| error.to_string())?;
@@ -3223,9 +3389,9 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
     get_app_state()
 }
 
+/// Sets an agent's own skill directory, or the global directory when `path` is None.
 #[tauri::command]
-fn set_agent_skill_directory(agent_id: String, path: String) -> Result<Vec<Agent>, String> {
-    let path = PathBuf::from(path);
+fn set_agent_skill_directory(agent_id: String, path: Option<String>) -> Result<Vec<Agent>, String> {
     let active_integrations: i64 = db()?
         .query_row(
             "SELECT COUNT(*) FROM installations WHERE agent_id=?1",
@@ -3239,12 +3405,25 @@ fn set_agent_skill_directory(agent_id: String, path: String) -> Result<Vec<Agent
                 .into(),
         );
     }
-    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let saved = match path {
+        None => String::new(),
+        Some(path) => {
+            fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            let chosen = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+            // Choosing the library folder itself means the global directory.
+            let is_global = storage_path()?.is_some_and(|storage| {
+                [skills_root(&storage), storage]
+                    .iter()
+                    .any(|folder| folder.canonicalize().is_ok_and(|folder| folder == chosen))
+            });
+            if is_global { String::new() } else { path }
+        }
+    };
     db()?
         .execute(
             "INSERT INTO agent_paths(agent_id, path) VALUES (?1, ?2)
          ON CONFLICT(agent_id) DO UPDATE SET path=excluded.path",
-            params![agent_id, path.to_string_lossy().to_string()],
+            params![agent_id, saved],
         )
         .map_err(|e| e.to_string())?;
     detect_agents()
@@ -3340,6 +3519,12 @@ fn sync_skill(
             .iter()
             .find(|a| a.id == agent_id)
             .ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+        if agent.uses_global_directory {
+            return Err(format!(
+                "{} uses the global skill directory, so it does not need a separate copy",
+                agent.name
+            ));
+        }
         let target_root = agent
             .skill_path
             .as_ref()
@@ -4035,8 +4220,10 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
         .find(|agent| agent.id == agent_id)
         .ok_or_else(|| "Select a supported coding agent".to_string())?;
     let skill_directory = skill.path.replace('\\', "/");
+    let uses_global_directory = agent.uses_global_directory;
     let agent_directory = agent
         .skill_path
+        .filter(|_| !uses_global_directory)
         .map(|path| {
             PathBuf::from(path).join(Path::new(&skill.path).file_name().unwrap_or_default())
         })
@@ -4046,6 +4233,13 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
             path.to_string_lossy().replace('\\', "/"),
             format!(
                 "The skill is installed in {}'s configured skill directory.",
+                agent.name
+            ),
+        ),
+        None if uses_global_directory => (
+            skill_directory,
+            format!(
+                "The skill is in the global skill directory that UASM uses for {}.",
                 agent.name
             ),
         ),
@@ -4064,7 +4258,13 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
 }
 
 #[tauri::command]
-fn get_active_agent() -> Result<ActiveAgent, String> {
+async fn get_active_agent() -> Result<ActiveAgent, String> {
+    tauri::async_runtime::spawn_blocking(get_active_agent_blocking)
+        .await
+        .map_err(|error| format!("Active agent detection task failed: {error}"))?
+}
+
+fn get_active_agent_blocking() -> Result<ActiveAgent, String> {
     match LAST_ACTIVE.lock().ok().and_then(|last| last.clone()) {
         Some(active) => Ok(active),
         None => detect_active_agent(),
@@ -4074,6 +4274,8 @@ fn get_active_agent() -> Result<ActiveAgent, String> {
 fn detect_active_agent() -> Result<ActiveAgent, String> {
     #[cfg(windows)]
     {
+        use std::{os::windows::process::CommandExt, process::Command};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = r#"
 $signature = @'
 [DllImport("user32.dll")]
@@ -4089,6 +4291,7 @@ Write-Output $title.ToString()
 "#;
         let output = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
             .output();
         let title = match output {
             Ok(output) if output.status.success() => {
@@ -4162,7 +4365,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    handle_shortcut(app, &shortcut.to_string(), event);
+                    handle_shortcut(app, *shortcut, event);
                 })
                 .build(),
         )
@@ -4285,6 +4488,84 @@ mod tests {
             normalize_accelerator("Ctrl + Shift + Space"),
             "ctrl+shift+space"
         );
+    }
+
+    #[test]
+    fn triggered_shortcuts_match_configured_accelerators() {
+        let triggered: Shortcut = DEFAULT_LAUNCHER_ACCELERATOR.parse().unwrap();
+        assert!(is_same_shortcut("Ctrl+Shift+Space", &triggered));
+        assert!(is_same_shortcut("shift + control + space", &triggered));
+        assert!(!is_same_shortcut("Ctrl+Space", &triggered));
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE shortcut_bindings (skill_id TEXT, accelerator TEXT);
+             INSERT INTO shortcut_bindings VALUES ('one', 'Ctrl+Alt+K'), ('two', 'Alt+J');",
+        )
+        .unwrap();
+        let skill = |accelerator: &str| {
+            skill_for_shortcut(&conn, &accelerator.parse::<Shortcut>().unwrap()).unwrap()
+        };
+        assert_eq!(skill("Ctrl+Alt+K").as_deref(), Some("one"));
+        assert_eq!(skill("Alt+J").as_deref(), Some("two"));
+        assert_eq!(skill("Ctrl+Alt+L"), None);
+    }
+
+    #[test]
+    fn agent_directories_default_to_global_and_can_be_overridden() {
+        let library = Some(Path::new("library"));
+        let resolve = |saved, by_default, library| {
+            let directory = resolve_agent_directory(saved, by_default, library, "own");
+            (directory.path, directory.manual, directory.global)
+        };
+        let global = ("library".to_string(), None, true);
+        let own = ("own".to_string(), None, false);
+        let custom = ("custom".to_string(), Some("custom".to_string()), false);
+
+        assert_eq!(resolve(None, true, library), global);
+        assert_eq!(resolve(Some(""), false, library), global);
+        assert_eq!(resolve(Some("custom"), true, library), custom);
+        assert_eq!(resolve(None, false, library), own);
+        assert_eq!(resolve(None, true, None), own);
+    }
+
+    #[test]
+    fn relocation_plans_keep_the_ids_used_by_the_library() {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("uasm-relocate-test-{timestamp}"));
+        let old_root = root.join("old");
+        let skill = old_root.join("Design").join("example");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Example\n").unwrap();
+
+        let plans = relocation_plans(&old_root, &root.join("new")).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].1, root.join("new").join("Design").join("example"));
+        assert_eq!(plans[0].2, scan_directory(&old_root)[0].id);
+        assert_eq!(
+            plans[0].2,
+            format!("{:x}", simple_hash(&skill.to_string_lossy()))
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mcp_details_include_the_command_and_arguments() {
+        let json = serde_json::json!({ "command": "npx", "args": ["-y", "server"] });
+        let detail = mcp_detail_from_json("a".into(), json.as_object(), "Cursor");
+        assert_eq!(detail.command.as_deref(), Some("npx"));
+        assert_eq!(detail.args, ["-y", "server"]);
+
+        let toml: toml_edit::DocumentMut = "command = \"npx\"\nargs = [\"-y\", \"server\"]\n"
+            .parse()
+            .unwrap();
+        let detail = mcp_detail_from_toml("a".into(), Some(toml.as_table()), "Codex");
+        assert_eq!(detail.command.as_deref(), Some("npx"));
+        assert_eq!(detail.args, ["-y", "server"]);
     }
 
     #[test]

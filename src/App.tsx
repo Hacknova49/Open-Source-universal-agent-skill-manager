@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
 import type { Agent, Skill, AppState, View, ShortcutSettings, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent } from "./types";
 import { exportFileName, formatBytes } from "./utils/format";
+import { changedArgs, parseArgs } from "./utils/mcp";
 
 function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -45,6 +46,7 @@ function App() {
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
+  const [savedMcpArgs, setSavedMcpArgs] = useState("");
   const [editingMcpName, setEditingMcpName] = useState("");
   const [mcpSecret, setMcpSecret] = useState("");
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
@@ -125,7 +127,7 @@ function App() {
 
   async function addMcpServer() {
     if (!selectedMcpPath || !mcpName.trim() || !mcpCommand.trim()) return;
-    const args = mcpArgs.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
+    const args = parseArgs(mcpArgs);
     setError("");
     try {
       const configs = await invoke<McpConfiguration[]>("add_mcp_server", {
@@ -143,9 +145,23 @@ function App() {
     }
   }
 
+  function editMcpServer(name: string, command: string, args: string[]) {
+    const text = args.join("\n");
+    setEditingMcpName(name);
+    setMcpCommand(command);
+    setMcpArgs(text);
+    setSavedMcpArgs(text);
+  }
+
+  function stopEditingMcpServer() {
+    setEditingMcpName("");
+    setMcpCommand("");
+    setMcpArgs("");
+  }
+
   async function updateMcpServer() {
     if (!selectedMcpPath || !editingMcpName || !mcpCommand.trim()) return;
-    const args = mcpArgs.split(/\r?\n/).map((arg) => arg.trim()).filter(Boolean);
+    const args = changedArgs(mcpArgs, savedMcpArgs);
     setError("");
     try {
       const configs = await invoke<McpConfiguration[]>("update_mcp_server", {
@@ -155,9 +171,7 @@ function App() {
         args,
       });
       setMcpConfigurations(configs);
-      setEditingMcpName("");
-      setMcpCommand("");
-      setMcpArgs("");
+      stopEditingMcpServer();
     } catch (reason) {
       setError(String(reason));
     }
@@ -346,15 +360,16 @@ function App() {
 
   async function chooseStorage() {
     if (state?.initialized && !window.confirm("Choose a destination for the central library? UASM will copy managed skills and keep the old files in place.")) return;
-    const result = await open({ directory: true, multiple: false, title: "Choose central skill storage" });
+    const result = await open({ directory: true, multiple: false, title: "Choose the global skill directory" });
     if (typeof result !== "string") return;
     setBusy("Setting up storage...");
     setError("");
     try {
       const command = state?.initialized ? "move_storage_directory" : "set_storage_directory";
-      const next = await invoke<AppState>(command, { path: result });
-      setState(next);
-      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setState(await invoke<AppState>(command, { path: result }));
+      // Skill IDs change with the library path, so reload everything keyed by them.
+      setSelectedSkillIds([]);
+      await refresh();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -483,19 +498,24 @@ function App() {
     }
   }
 
-  async function configureAgent(agent: Agent) {
-    const result = await open({ directory: true, multiple: false, title: `Choose ${agent.name} skill directory` });
-    if (typeof result !== "string") return;
-    setBusy(`Verifying ${agent.name}...`);
+  async function setAgentDirectory(agent: Agent, path: string | null) {
+    setBusy(`Updating ${agent.name}...`);
     setError("");
     try {
-      const agents = await invoke<Agent[]>("set_agent_skill_directory", { agentId: agent.id, path: result });
+      const agents = await invoke<Agent[]>("set_agent_skill_directory", { agentId: agent.id, path });
       setState((current) => current ? { ...current, agents } : current);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage(`Skill directory updated for ${agent.name}.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
       setBusy("");
     }
+  }
+
+  async function configureAgent(agent: Agent) {
+    const result = await open({ directory: true, multiple: false, title: `Choose ${agent.name} skill directory` });
+    if (typeof result === "string") await setAgentDirectory(agent, result);
   }
 
   async function registerAgent() {
@@ -518,7 +538,7 @@ function App() {
 
   function openSync(skill: Skill) {
     setSelectedSkill(skill);
-    setSelectedAgents(state?.agents.filter((agent) => agent.detected).map((agent) => agent.id) ?? []);
+    setSelectedAgents(state?.agents.filter((agent) => agent.detected && !agent.usesGlobalDirectory).map((agent) => agent.id) ?? []);
   }
 
   async function runSync() {
@@ -699,12 +719,12 @@ function App() {
         <section className="setup-card">
           <div className="brand-mark">U</div>
           <p className="eyebrow">UNIVERSAL AGENT SKILL MANAGER</p>
-          <h1>Choose your central skill library</h1>
+          <h1>Choose your global skill directory</h1>
           <p className="setup-copy">
-            UASM keeps one copy of every skill on your device and gives compatible coding agents controlled access.
+            UASM keeps one copy of every skill here, and every coding agent is set to use it. You can give any agent its own directory later.
           </p>
           <button className="primary wide" onClick={chooseStorage} disabled={Boolean(busy)}>
-            {busy || "Choose storage directory"}
+            {busy || "Choose global directory"}
           </button>
           {error && <div className="alert">{error}</div>}
         </section>
@@ -880,8 +900,10 @@ function App() {
                     <div><dt>Skills found</dt><dd>{agent.skillCount}</dd></div>
                     <div><dt>Integration</dt><dd>{agent.custom ? "Manual skill directory" : agent.supportsNativeSkills ? "Native skill directory" : "Extension storage"}</dd></div>
                   </dl>
-                  <div className="path-box" title={agent.skillPath ?? ""}>{agent.manualPath ? "Manual: " : ""}{agent.skillPath || "Not configured"}</div>
-                  <button className="secondary wide" onClick={() => configureAgent(agent)}>Configure skill directory</button>
+                  <div className="path-box" title={agent.skillPath ?? ""}>{agent.usesGlobalDirectory ? "Global: " : agent.manualPath ? "Custom: " : ""}{agent.skillPath || "Not configured"}</div>
+                  <button className="secondary wide" onClick={() => configureAgent(agent)} disabled={Boolean(busy)}>Choose custom directory</button>
+                  {!agent.usesGlobalDirectory && <button className="text-button directory-option" onClick={() => setAgentDirectory(agent, null)} disabled={Boolean(busy)}>Use global directory</button>}
+                  {agent.nativePath && agent.skillPath !== agent.nativePath && <button className="text-button directory-option" title={agent.nativePath} onClick={() => setAgentDirectory(agent, agent.nativePath)} disabled={Boolean(busy)}>Use {agent.name}'s own folder</button>}
                 </article>
               ))}
             </div>
@@ -952,7 +974,7 @@ function App() {
         {view === "capabilities" && (
           <section className="panel capability-panel">
             <div className="panel-heading"><h2>Skill availability by agent</h2></div>
-            <p className="security-intro">Enabled means UASM manages a working integration; Installed means a skill folder exists but is not managed by UASM; Available means it exists only in central storage; Broken means a managed destination is missing. Runtime access is not verified.</p>
+            <p className="security-intro">Global means the agent is set to the global skill directory; Enabled means UASM manages a working integration; Installed means a skill folder exists but is not managed by UASM; Available means it exists only in central storage; Broken means a managed destination is missing. Runtime access is not verified.</p>
             {state.skills.length === 0 ? <div className="empty"><strong>No central skills</strong><p>Import skills to compare agent availability.</p></div> : (
               <div className="table-scroll">
                 <table className="capability-table">
@@ -983,7 +1005,7 @@ function App() {
               {mcpConfigurations.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON or TOML configuration file to manage it.</p></div> : (
                 <div className="mcp-configs">
                   {mcpConfigurations.map((config) => (
-                    <button className={selectedMcpPath === config.path ? "mcp-config selected" : "mcp-config"} key={config.path} onClick={() => { setSelectedMcpPath(config.path); setEditingMcpName(""); }}>
+                    <button className={selectedMcpPath === config.path ? "mcp-config selected" : "mcp-config"} key={config.path} onClick={() => { setSelectedMcpPath(config.path); if (editingMcpName) stopEditingMcpServer(); }}>
                       <span><strong>{config.label}</strong><small>{config.servers.length} configured server(s)</small></span>
                       {config.error && <span className="tag risk-medium">Read error</span>}
                       {config.custom && <span className="tag">Custom</span>}
@@ -1022,7 +1044,7 @@ function App() {
                           />
                           <button className="secondary" onClick={() => storeMcpCredential(name)} disabled={!mcpSecret}>Store</button>
                           {detail?.credentialStored && <button className="text-button" onClick={() => removeMcpCredential(name)}>Remove credential</button>}
-                          <button className="secondary" onClick={() => { setEditingMcpName(name); setMcpCommand(""); setMcpArgs(""); }}>Edit</button>
+                          <button className="secondary" onClick={() => editMcpServer(name, detail?.command ?? "", detail?.args ?? [])}>Edit</button>
                           <button className="text-button" onClick={() => removeMcpServer(name)}>Remove</button>
                         </div>
                       );
@@ -1037,7 +1059,7 @@ function App() {
                   <p>Credentials and environment variables are not entered here. Existing environment settings are preserved when editing a server.</p>
                   <div className="mcp-form-actions">
                     <button className="primary" onClick={editingMcpName ? updateMcpServer : addMcpServer} disabled={!mcpCommand.trim() || (!editingMcpName && !mcpName.trim())}>{editingMcpName ? "Save changes" : "Add server"}</button>
-                    {editingMcpName && <button className="secondary" onClick={() => setEditingMcpName("")}>Cancel edit</button>}
+                    {editingMcpName && <button className="secondary" onClick={stopEditingMcpServer}>Cancel edit</button>}
                   </div>
                 </div>
                 {mcpConfigurations.find((config) => config.path === selectedMcpPath)?.custom && <button className="text-button forget-mcp" onClick={() => forgetMcpConfig(mcpConfigurations.find((config) => config.path === selectedMcpPath)!)}>Forget this config</button>}
@@ -1203,17 +1225,17 @@ function App() {
         <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSkill(null); }}>
           <section className="dialog" role="dialog" aria-modal="true">
             <div className="dialog-head"><div><p className="eyebrow">SYNCHRONIZE</p><h2>{selectedSkill.name}</h2></div><button onClick={() => setSelectedSkill(null)}>×</button></div>
-            <p>Select the coding agents that should receive this skill.</p>
+            <p>Select the coding agents that should receive this skill. Agents set to the global directory don't need a copy.</p>
             <div className="dialog-agents">
               {state.agents.map((agent) => (
-                <label key={agent.id} className={!agent.detected ? "disabled" : ""}>
+                <label key={agent.id} className={!agent.detected || agent.usesGlobalDirectory ? "disabled" : ""}>
                   <input
                     type="checkbox"
                     checked={selectedAgents.includes(agent.id)}
-                    disabled={!agent.detected}
+                    disabled={!agent.detected || agent.usesGlobalDirectory}
                     onChange={(event) => setSelectedAgents((current) => event.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id))}
                   />
-                  <span><strong>{agent.name}</strong><small>{agent.skillPath || "No directory configured"}</small></span>
+                  <span><strong>{agent.name}</strong><small>{agent.usesGlobalDirectory ? "Uses the global directory" : agent.skillPath || "No directory configured"}</small></span>
                 </label>
               ))}
             </div>

@@ -13,6 +13,7 @@ UASM can detect and configure the following coding agents on Windows:
 - Cursor
 - Windsurf
 - Gemini CLI
+- GitHub Copilot
 - Cline
 - Continue
 - Goose
@@ -22,8 +23,8 @@ You can also register another coding agent by selecting its skill directory. UAS
 ## Getting started
 
 1. Open Universal Agent Skill Manager.
-2. Choose a central directory where UASM will store your skills.
-3. Review the detected coding agents and configure any skill directories that need manual selection.
+2. Choose the global skill directory. UASM stores your skills there and sets every agent to use it.
+3. Optionally, give individual agents a custom directory from **Coding Agents**.
 4. Import a skill folder or ZIP file, preview a GitHub repository, or provide a ZIP archive URL.
 5. Review the static inspection findings before installing a staged skill.
 6. Search, organize, synchronize, export, and invoke skills from the Skill Explorer.
@@ -41,6 +42,12 @@ Private GitHub repositories can be previewed by saving a personal access token w
 When central skill storage is configured, UASM watches it for external file changes and refreshes the displayed library automatically.
 
 Use **Edit category** on a skill card to assign a custom category without changing the skill files. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
+
+## Global and custom skill directories
+
+On first launch, every built-in agent is set to the global directory, so UASM does not need to copy skills for each agent. In **Coding Agents** you can choose a custom directory for an agent, use the agent's own folder (such as `~/.claude/skills`), or switch back to the global directory. Libraries set up before this option existed keep their current directories until you change them.
+
+This setting controls where UASM looks and which path its prompts reference. It does not change the agent's own configuration: most agents automatically discover skills only in their own folder. For automatic discovery, use the agent's own folder and synchronize skills to it.
 
 ## Synchronizing skills
 
