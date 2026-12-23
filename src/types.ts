@@ -3,7 +3,9 @@ export type Agent = {
   name: string;
   custom: boolean;
   detected: boolean;
-  executableFound: boolean;
+  detectedBy: string | null;
+  leftoverConfig: boolean;
+  presence: "shown" | "hidden" | null;
   configPath: string | null;
   skillPath: string | null;
   manualPath: string | null;
@@ -101,6 +103,7 @@ export type McpServerDetail = {
   duplicate: boolean;
   compatibleAgents: string[];
   credentialStored: boolean;
+  remote: boolean;
   command: string | null;
   args: string[];
 };
@@ -120,4 +123,10 @@ export type ActiveAgent = {
   agentId: string | null;
   agentName: string | null;
   project: string | null;
+};
+
+export type RestoreResult = {
+  state: AppState;
+  restored: number;
+  skipped: number;
 };

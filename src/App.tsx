@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "./App.css";
-import type { Agent, Skill, AppState, View, ShortcutSettings, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent } from "./types";
+import type { Agent, Skill, AppState, View, ShortcutSettings, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult } from "./types";
+import { Icon } from "./components/Icon";
+import { agentOptions, isLeftoverConfig, pickDetectedAgent, undetectedReason } from "./utils/agents";
 import { exportFileName, formatBytes } from "./utils/format";
 import { changedArgs, parseArgs } from "./utils/mcp";
+
+const VIEWS: { id: View; label: string; title: string; subtitle: string }[] = [
+  { id: "dashboard", label: "Dashboard", title: "Dashboard", subtitle: "Your skill library and coding agents at a glance" },
+  { id: "skills", label: "Skills", title: "Skill Explorer", subtitle: "Search, inspect and share the skills in your library" },
+  { id: "agents", label: "Agents", title: "Coding Agents", subtitle: "Agents installed on this computer and where they find skills" },
+  { id: "shortcuts", label: "Shortcuts", title: "Shortcuts", subtitle: "Open skills from anywhere with the keyboard" },
+  { id: "sources", label: "Sources", title: "Skill Sources", subtitle: "Find new skills and preview them before installing" },
+  { id: "security", label: "Security", title: "Security Center", subtitle: "Check skills for risky instructions and commands" },
+  { id: "mcp", label: "MCP Servers", title: "MCP Servers", subtitle: "Manage the servers in your MCP configuration files" },
+  { id: "capabilities", label: "Capabilities", title: "Capability Explorer", subtitle: "See which agent can use which skill" },
+  { id: "settings", label: "Settings", title: "Settings", subtitle: "Library location, backup and restore" },
+];
 
 function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -42,15 +56,20 @@ function App() {
   const [metadataSkill, setMetadataSkill] = useState<Skill | null>(null);
   const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
   const [mcpConfigurations, setMcpConfigurations] = useState<McpConfiguration[]>([]);
-  const [selectedMcpPath, setSelectedMcpPath] = useState("");
+  const [chosenMcpPath, setSelectedMcpPath] = useState("");
+  const [showLeftoverMcp, setShowLeftoverMcp] = useState(false);
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
   const [savedMcpArgs, setSavedMcpArgs] = useState("");
   const [editingMcpName, setEditingMcpName] = useState("");
-  const [mcpSecret, setMcpSecret] = useState("");
+  const [mcpSecrets, setMcpSecrets] = useState<Record<string, string>>({});
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
   const [activeAgent, setActiveAgent] = useState<ActiveAgent | null>(null);
+
+  const leftoverMcp = mcpConfigurations.filter((config) => isLeftoverConfig(config, state?.agents ?? []));
+  const visibleMcp = showLeftoverMcp ? mcpConfigurations : mcpConfigurations.filter((config) => !leftoverMcp.includes(config));
+  const selectedMcpPath = visibleMcp.some((config) => config.path === chosenMcpPath) ? chosenMcpPath : visibleMcp[0]?.path ?? "";
 
   async function refresh() {
     const next = await invoke<AppState>("get_app_state");
@@ -71,7 +90,6 @@ function App() {
     }
     const configs = await invoke<McpConfiguration[]>("get_mcp_configurations");
     setMcpConfigurations(configs);
-    setSelectedMcpPath((current) => current || configs[0]?.path || "");
     setActiveAgent(await invoke<ActiveAgent>("get_active_agent"));
   }
 
@@ -92,14 +110,14 @@ function App() {
   async function restoreBackup() {
     const selected = await open({ directory: true, multiple: false, title: "Select a UASM backup folder" });
     if (typeof selected !== "string") return;
-    if (!window.confirm("Restore skills from this backup? Existing skills will not be overwritten.")) return;
+    if (!await confirm("Restore skills from this backup? Skills that still exist are left unchanged.")) return;
     setBusy("Restoring backup...");
     setError("");
     try {
-      const next = await invoke<AppState>("restore_storage_backup", { backupPath: selected });
+      const { state: next, restored, skipped } = await invoke<RestoreResult>("restore_storage_backup", { backupPath: selected });
       setState(next);
       setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
-      setStatusMessage("Backup restored.");
+      setStatusMessage(`Restored ${restored} skill(s)${skipped ? `; left ${skipped} existing skill(s) unchanged` : ""}.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -145,6 +163,10 @@ function App() {
     }
   }
 
+  function mcpSecretKey(serverName: string) {
+    return JSON.stringify([selectedMcpPath, serverName]);
+  }
+
   function editMcpServer(name: string, command: string, args: string[]) {
     const text = args.join("\n");
     setEditingMcpName(name);
@@ -178,25 +200,29 @@ function App() {
   }
 
   async function removeMcpServer(name: string) {
-    if (!selectedMcpPath || !window.confirm(`Remove MCP server "${name}" from this configuration?`)) return;
+    if (!selectedMcpPath || !await confirm(`Remove MCP server "${name}" from this configuration? Its saved credential is deleted too.`)) return;
     setError("");
     try {
       setMcpConfigurations(await invoke<McpConfiguration[]>("remove_mcp_server", { path: selectedMcpPath, name }));
     } catch (reason) {
       setError(String(reason));
+      // The server can be gone even when deleting its saved credential failed.
+      invoke<McpConfiguration[]>("get_mcp_configurations").then(setMcpConfigurations).catch(() => {});
     }
   }
 
   async function storeMcpCredential(name: string) {
-    if (!selectedMcpPath || !mcpSecret) return;
+    const key = mcpSecretKey(name);
+    const secret = mcpSecrets[key];
+    if (!selectedMcpPath || !secret) return;
     setError("");
     try {
       setMcpConfigurations(await invoke<McpConfiguration[]>("set_mcp_credential", {
         path: selectedMcpPath,
         serverName: name,
-        secret: mcpSecret,
+        secret,
       }));
-      setMcpSecret("");
+      setMcpSecrets((current) => ({ ...current, [key]: "" }));
     } catch (reason) {
       setError(String(reason));
     }
@@ -216,7 +242,7 @@ function App() {
   }
 
   async function forgetMcpConfig(config: McpConfiguration) {
-    if (!config.custom || !window.confirm(`Stop showing "${config.label}" in UASM? The configuration file will not be deleted.`)) return;
+    if (!config.custom || !await confirm(`Stop showing "${config.label}" in UASM? The configuration file will not be deleted.`)) return;
     setError("");
     try {
       const configs = await invoke<McpConfiguration[]>("forget_mcp_configuration", { path: config.path });
@@ -303,7 +329,7 @@ function App() {
   }
 
   async function installStagedSkill(item: StagedSkill) {
-    if (!window.confirm(`Install "${item.skill.name}" from the inspected repository? Review the findings before continuing.`)) return;
+    if (!await confirm(`Install "${item.skill.name}" from the inspected repository? Review the findings before continuing.`)) return;
     setBusy(`Installing ${item.skill.name}...`);
     setError("");
     try {
@@ -335,13 +361,7 @@ function App() {
       const skillAgentId = shortcuts.skillAgentTargets[event.payload];
       const detected = await invoke<ActiveAgent>("get_active_agent");
       setActiveAgent(detected);
-      setLauncherAgentId(
-        current.agents.find((agent) => agent.id === skillAgentId)?.id ??
-        current.agents.find((agent) => agent.id === detected.agentId)?.id ??
-        current.agents.find((agent) => agent.id === shortcuts.defaultAgentId)?.id ??
-        current.agents.find((agent) => agent.detected)?.id ??
-        ""
-      );
+      setLauncherAgentId(pickDetectedAgent(current.agents, [skillAgentId, detected.agentId, shortcuts.defaultAgentId]));
       setLauncherQuery("");
       setLauncherOpen(true);
     }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
@@ -359,7 +379,7 @@ function App() {
   }, []);
 
   async function chooseStorage() {
-    if (state?.initialized && !window.confirm("Choose a destination for the central library? UASM will copy managed skills and keep the old files in place.")) return;
+    if (state?.initialized && !await confirm("Choose a destination for the central library? UASM will copy managed skills and keep the old files in place.")) return;
     const result = await open({ directory: true, multiple: false, title: "Choose the global skill directory" });
     if (typeof result !== "string") return;
     setBusy("Setting up storage...");
@@ -536,6 +556,31 @@ function App() {
     }
   }
 
+  async function setAgentPresence(agent: Agent, presence: Agent["presence"]) {
+    setError("");
+    try {
+      await invoke<Agent[]>("set_agent_presence", { agentId: agent.id, presence });
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeAgent(agent: Agent) {
+    if (!await confirm(`Remove "${agent.name}" from UASM? Its skill directory and files will not be deleted.`)) return;
+    setBusy(`Removing ${agent.name}...`);
+    setError("");
+    try {
+      await invoke<Agent[]>("remove_custom_agent", { agentId: agent.id });
+      await refresh();
+      setStatusMessage(`Removed ${agent.name}.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
   function openSync(skill: Skill) {
     setSelectedSkill(skill);
     setSelectedAgents(state?.agents.filter((agent) => agent.detected && !agent.usesGlobalDirectory).map((agent) => agent.id) ?? []);
@@ -563,7 +608,7 @@ function App() {
   }
 
   async function uninstallSkill(skill: Skill, agent: Agent) {
-    if (!window.confirm(`Remove "${skill.name}" from ${agent.name}? UASM will only remove an unchanged integration it manages.`)) return;
+    if (!await confirm(`Remove "${skill.name}" from ${agent.name}? UASM will only remove an unchanged integration it manages.`)) return;
     setError("");
     try {
       await invoke<Agent[]>("uninstall_skill", { skillId: skill.id, agentId: agent.id });
@@ -575,7 +620,7 @@ function App() {
   }
 
   async function removeSkill(skill: Skill) {
-    if (!window.confirm(`Remove "${skill.name}" from central storage?`)) return;
+    if (!await confirm(`Remove "${skill.name}" from central storage?`)) return;
     setBusy("Removing skill...");
     setError("");
     try {
@@ -591,14 +636,11 @@ function App() {
 
   function openLauncher(skillId = "") {
     setLauncherSkillId(skillId);
-    const preferredAgentId = (skillId && shortcutSettings?.skillAgentTargets[skillId]) || shortcutSettings?.defaultAgentId;
-    const detectedAgentId = activeAgent?.agentId ?? "";
-    setLauncherAgentId(
-      state?.agents.find((agent) => agent.id === preferredAgentId)?.id ??
-      state?.agents.find((agent) => agent.id === detectedAgentId)?.id ??
-      state?.agents.find((agent) => agent.detected)?.id ??
-      ""
-    );
+    setLauncherAgentId(pickDetectedAgent(state?.agents ?? [], [
+      shortcutSettings?.skillAgentTargets[skillId],
+      shortcutSettings?.defaultAgentId,
+      activeAgent?.agentId,
+    ]));
     setLauncherQuery("");
     setLauncherOpen(true);
   }
@@ -687,10 +729,13 @@ function App() {
     return ["All", ...Array.from(values).sort()];
   }, [state?.skills]);
 
+  // The selected category disappears when its last skill is removed or recategorized.
+  const activeCategory = categories.includes(category) ? category : "All";
+
   const visibleSkills = useMemo(() => {
     const query = search.trim().toLowerCase();
     const skills = (state?.skills ?? []).filter((skill) =>
-      (category === "All" || skill.category === category) &&
+      (activeCategory === "All" || skill.category === activeCategory) &&
       (!query || `${skill.name} ${skill.description} ${skill.category} ${skill.author ?? ""} ${skill.compatibility.join(" ")} ${skill.dependencies.join(" ")}`.toLowerCase().includes(query))
     );
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -699,7 +744,7 @@ function App() {
       const rightValue = skillSort === "category" ? right.category : skillSort === "version" ? right.version ?? "" : right.name;
       return collator.compare(leftValue, rightValue) || collator.compare(left.name, right.name);
     });
-  }, [state?.skills, search, category, skillSort]);
+  }, [state?.skills, search, activeCategory, skillSort]);
 
   function toggleVisibleSkillSelection() {
     const visibleIds = visibleSkills.map((skill) => skill.id);
@@ -732,38 +777,25 @@ function App() {
     );
   }
 
+  const detectedAgents = state.agents.filter((agent) => agent.detected);
+  const otherAgents = state.agents.filter((agent) => !agent.detected);
+  // Keep managed copies removable after their agent has been uninstalled.
+  const capabilityAgents = state.agents.filter((agent) =>
+    agent.detected || capabilities.some((entry) => entry.agentId === agent.id && entry.managed));
+  const currentView = VIEWS.find((item) => item.id === view)!;
+
   return (
     <main className="app-shell">
       <aside className="sidebar">
         <div className="brand"><div className="brand-mark small">U</div><span>UASM</span></div>
         <nav>
-          <button className={view === "dashboard" ? "nav-item active" : "nav-item"} onClick={() => setView("dashboard")}>
-            <span>▦</span> Dashboard
-          </button>
-          <button className={view === "skills" ? "nav-item active" : "nav-item"} onClick={() => setView("skills")}>
-            <span>◇</span> Skills <b>{state.skills.length}</b>
-          </button>
-          <button className={view === "agents" ? "nav-item active" : "nav-item"} onClick={() => setView("agents")}>
-            <span>⌘</span> Agents <b>{state.agents.filter((agent) => agent.detected).length}</b>
-          </button>
-          <button className={view === "shortcuts" ? "nav-item active" : "nav-item"} onClick={() => setView("shortcuts")}>
-            <span>⌨</span> Shortcuts
-          </button>
-          <button className={view === "sources" ? "nav-item active" : "nav-item"} onClick={() => setView("sources")}>
-            <span>◎</span> Sources
-          </button>
-          <button className={view === "security" ? "nav-item active" : "nav-item"} onClick={() => setView("security")}>
-            <span>◈</span> Security
-          </button>
-          <button className={view === "mcp" ? "nav-item active" : "nav-item"} onClick={() => setView("mcp")}>
-            <span>⛓</span> MCP Servers
-          </button>
-          <button className={view === "capabilities" ? "nav-item active" : "nav-item"} onClick={() => setView("capabilities")}>
-            <span>▤</span> Capabilities
-          </button>
-          <button className={view === "settings" ? "nav-item active" : "nav-item"} onClick={() => setView("settings")}>
-            <span>⚙</span> Settings
-          </button>
+          {VIEWS.map(({ id, label }) => (
+            <button key={id} className={view === id ? "nav-item active" : "nav-item"} aria-current={view === id ? "page" : undefined} title={label} onClick={() => setView(id)}>
+              <Icon name={id} /><span>{label}</span>
+              {id === "skills" && <b>{state.skills.length}</b>}
+              {id === "agents" && <b>{detectedAgents.length}</b>}
+            </button>
+          ))}
         </nav>
         <div className="storage">
           <span>Central storage</span>
@@ -776,8 +808,8 @@ function App() {
       <section className="content">
         <header className="topbar">
           <div>
-            <p className="eyebrow">WORKSPACE</p>
-            <h1>{view === "dashboard" ? "Dashboard" : view === "skills" ? "Skill Explorer" : view === "agents" ? "Coding Agents" : view === "shortcuts" ? "Shortcuts" : view === "sources" ? "Skill Sources" : view === "security" ? "Security Center" : view === "mcp" ? "MCP Servers" : view === "capabilities" ? "Capability Explorer" : "Settings"}</h1>
+            <h1>{currentView.title}</h1>
+            <p className="subtitle">{currentView.subtitle}</p>
           </div>
           <div className="actions">
             {view === "skills" && selectedSkillIds.length > 0 && (
@@ -785,9 +817,12 @@ function App() {
                 Export selected ({selectedSkillIds.length})
               </button>
             )}
+            {view === "agents" && <button className="primary" onClick={registerAgent} disabled={Boolean(busy)}>+ Register agent</button>}
+            {(view === "dashboard" || view === "skills") && <>
             <button className="secondary" onClick={importZipFile} disabled={Boolean(busy)}>Import ZIP file</button>
             <button className="secondary" onClick={importZipUrl} disabled={Boolean(busy)}>Import ZIP URL</button>
             <button className="primary" onClick={importSkill} disabled={Boolean(busy)}>+ Import skill</button>
+            </>}
           </div>
         </header>
 
@@ -799,10 +834,9 @@ function App() {
           <>
             <div className="metrics">
               <article><span>Central skills</span><strong>{state.skills.length}</strong></article>
-              <article><span>Detected agents</span><strong>{state.agents.filter((agent) => agent.detected).length}</strong></article>
-              <article><span>Managed directories</span><strong>{state.agents.filter((agent) => agent.manualPath).length}</strong></article>
+              <article><span>Installed agents</span><strong>{detectedAgents.length}</strong></article>
+              <article><span>Storage used</span><strong>{formatBytes(state.storageSizeBytes)}</strong></article>
             </div>
-            <div className="storage-summary">Storage used <strong>{formatBytes(state.storageSizeBytes)}</strong></div>
             <div className="dashboard-grid">
               <section className="panel">
                 <div className="panel-heading"><h2>Recent skills</h2><button onClick={() => setView("skills")}>View all</button></div>
@@ -822,12 +856,13 @@ function App() {
 
               </section>
               <section className="panel">
-                <div className="panel-heading"><h2>Agent status</h2><button onClick={() => setView("agents")}>Configure</button></div>
+                <div className="panel-heading"><h2>Installed agents</h2><button onClick={() => setView("agents")}>Configure</button></div>
+                {detectedAgents.length === 0 && <div className="empty"><strong>No coding agents found</strong><p>Open Agents to add one yourself.</p></div>}
                 <div className="agent-list">
-                  {state.agents.map((agent) => (
+                  {detectedAgents.map((agent) => (
                     <div className="agent-row" key={agent.id}>
-                      <span className={agent.detected ? "status-dot on" : "status-dot"} />
-                      <span><strong>{agent.name}</strong><small>{agent.detected ? `${agent.skillCount} skills found` : "Not detected"}</small></span>
+                      <span className="status-dot on" />
+                      <span><strong>{agent.name}</strong><small>{agent.skillCount} {agent.skillCount === 1 ? "skill" : "skills"} · {agent.usesGlobalDirectory ? "global directory" : "own directory"}</small></span>
                     </div>
                   ))}
                 </div>
@@ -840,7 +875,7 @@ function App() {
           <>
             <div className="toolbar">
               <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search skills..." />
-              <select value={category} onChange={(event) => setCategory(event.target.value)}>
+              <select value={activeCategory} onChange={(event) => setCategory(event.target.value)}>
                 {categories.map((value) => <option key={value}>{value}</option>)}
               </select>
               <select aria-label="Sort skills" value={skillSort} onChange={(event) => setSkillSort(event.target.value as typeof skillSort)}>
@@ -873,10 +908,12 @@ function App() {
                       <button className="secondary" onClick={() => openSync(skill)}>Sync</button>
                       <button className="primary" onClick={() => openLauncher(skill.id)}>Invoke</button>
                     </div>
-                    <button className="text-button metadata-button" onClick={() => setMetadataSkill(skill)}>View metadata</button>
-                    <button className="text-button export-skill" onClick={() => exportSkills([skill])}>Export ZIP</button>
-                    <button className="text-button category-edit" onClick={() => editSkillCategory(skill)}>Edit category</button>
-                    <button className="text-button remove-skill" onClick={() => removeSkill(skill)}>Remove from library</button>
+                    <div className="card-links">
+                      <button className="text-button" onClick={() => setMetadataSkill(skill)}>Details</button>
+                      <button className="text-button" onClick={() => exportSkills([skill])}>Export</button>
+                      <button className="text-button" onClick={() => editSkillCategory(skill)}>Category</button>
+                      <button className="text-button danger" onClick={() => removeSkill(skill)}>Remove</button>
+                    </div>
                   </article>
                 ))}
               </div>
@@ -886,27 +923,45 @@ function App() {
 
         {view === "agents" && (
           <>
-            <div className="panel-heading"><h2>Registered coding agents</h2><button className="primary" onClick={registerAgent}>Register agent</button></div>
+            {detectedAgents.length === 0 && <div className="empty large"><strong>No coding agents found</strong><p>Install one, or mark an agent below as installed.</p></div>}
             <div className="agent-grid">
-              {state.agents.map((agent) => (
+              {detectedAgents.map((agent) => (
                 <article className="agent-card" key={agent.id}>
                   <div className="agent-card-head">
-                    <span className={agent.detected ? "status-dot on" : "status-dot"} />
+                    <span className="skill-icon">{agent.name.charAt(0).toUpperCase()}</span>
                     <h3>{agent.name}</h3>
-                    <span className={agent.detected ? "tag success" : "tag"}>{agent.detected ? "Detected" : "Not detected"}</span>
+                    <span className="tag success">{agent.custom ? "Registered" : agent.presence === "shown" ? "Added by you" : "Installed"}</span>
                   </div>
                   <dl>
-                    <div><dt>Configuration</dt><dd>{agent.custom ? "Manual registration" : agent.configPath ? agent.detected ? "Detected" : "Path not detected" : "Unknown"}</dd></div>
+                    {!agent.custom && <div><dt>Found by</dt><dd title={agent.detectedBy ?? ""}>{agent.detectedBy ?? "Marked as installed by you"}</dd></div>}
                     <div><dt>Skills found</dt><dd>{agent.skillCount}</dd></div>
-                    <div><dt>Integration</dt><dd>{agent.custom ? "Manual skill directory" : agent.supportsNativeSkills ? "Native skill directory" : "Extension storage"}</dd></div>
+                    <div><dt>Skill directory</dt><dd>{agent.usesGlobalDirectory ? "Global" : agent.manualPath && agent.manualPath !== agent.nativePath ? "Custom" : "Agent's own folder"}</dd></div>
                   </dl>
-                  <div className="path-box" title={agent.skillPath ?? ""}>{agent.usesGlobalDirectory ? "Global: " : agent.manualPath ? "Custom: " : ""}{agent.skillPath || "Not configured"}</div>
+                  <div className="path-box" title={agent.skillPath ?? ""}>{agent.skillPath || "Not configured"}</div>
                   <button className="secondary wide" onClick={() => configureAgent(agent)} disabled={Boolean(busy)}>Choose custom directory</button>
                   {!agent.usesGlobalDirectory && <button className="text-button directory-option" onClick={() => setAgentDirectory(agent, null)} disabled={Boolean(busy)}>Use global directory</button>}
                   {agent.nativePath && agent.skillPath !== agent.nativePath && <button className="text-button directory-option" title={agent.nativePath} onClick={() => setAgentDirectory(agent, agent.nativePath)} disabled={Boolean(busy)}>Use {agent.name}'s own folder</button>}
+                  {agent.custom && <button className="text-button directory-option" onClick={() => removeAgent(agent)} disabled={Boolean(busy)}>Remove agent</button>}
+                  {!agent.custom && <button className="text-button directory-option" onClick={() => setAgentPresence(agent, agent.presence === "shown" ? null : "hidden")}>Not installed? Hide</button>}
                 </article>
               ))}
             </div>
+            {otherAgents.length > 0 && (
+              <details className="panel other-agents">
+                <summary>Not installed <b>{otherAgents.length}</b></summary>
+                <p className="security-intro">UASM looks for each agent's program or editor extension. Leftover settings folders are ignored. If one of these is installed somewhere unusual, mark it as installed.</p>
+                {otherAgents.map((agent) => (
+                  <div className="other-agent" key={agent.id}>
+                    <span><strong>{agent.name}</strong><small>{undetectedReason(agent)}</small></span>
+                    {agent.custom
+                      ? <button className="text-button" onClick={() => removeAgent(agent)} disabled={Boolean(busy)}>Remove agent</button>
+                      : agent.presence === "hidden"
+                        ? <button className="secondary" onClick={() => setAgentPresence(agent, null)}>Detect automatically</button>
+                        : <button className="secondary" onClick={() => setAgentPresence(agent, "shown")}>Mark as installed</button>}
+                  </div>
+                ))}
+              </details>
+            )}
           </>
         )}
 
@@ -929,7 +984,7 @@ function App() {
               <label className="default-agent-select">
                 Default target agent
                 <select value={defaultAgentDraft} onChange={(event) => saveDefaultAgent(event.target.value)}>
-                  {state.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.detected ? "" : " (not detected)"}</option>)}
+                  {agentOptions(state.agents, defaultAgentDraft).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.detected ? "" : " (not installed)"}</option>)}
                 </select>
               </label>
             </div>
@@ -950,7 +1005,7 @@ function App() {
                         onChange={(event) => saveSkillAgentTarget(skill.id, event.target.value)}
                       >
                         <option value="">Default target</option>
-                        {state.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                        {agentOptions(state.agents, shortcutSettings?.skillAgentTargets[skill.id]).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.detected ? "" : " (not installed)"}</option>)}
                       </select>
                       {binding && <kbd>{binding.accelerator}</kbd>}
                       {binding && !binding.registered && <span className="tag risk-medium">Not registered</span>}
@@ -978,11 +1033,11 @@ function App() {
             {state.skills.length === 0 ? <div className="empty"><strong>No central skills</strong><p>Import skills to compare agent availability.</p></div> : (
               <div className="table-scroll">
                 <table className="capability-table">
-                  <thead><tr><th>Skill</th>{state.agents.map((agent) => <th key={agent.id}>{agent.name}</th>)}</tr></thead>
+                  <thead><tr><th>Skill</th>{capabilityAgents.map((agent) => <th key={agent.id}>{agent.name}</th>)}</tr></thead>
                   <tbody>{state.skills.map((skill) => (
                     <tr key={skill.id}>
                       <td><strong>{skill.name}</strong><small>{skill.category}</small></td>
-                      {state.agents.map((agent) => {
+                      {capabilityAgents.map((agent) => {
                         const entry = capabilities.find((item) => item.skillId === skill.id && item.agentId === agent.id);
                         return <td key={agent.id}>
                           <span className={`tag capability-${entry?.status ?? "available"}`} title={entry?.detail}>{entry?.status ?? "available"}</span>
@@ -1002,9 +1057,9 @@ function App() {
             <section className="panel mcp-panel">
               <div className="panel-heading"><h2>Configuration files</h2><button onClick={registerMcpConfig}>+ Register config</button></div>
               <p className="security-intro">UASM detects known JSON and TOML MCP configurations. Edits create a local backup. UASM does not start servers, test connections, or display stored environment-variable values.</p>
-              {mcpConfigurations.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON or TOML configuration file to manage it.</p></div> : (
+              {visibleMcp.length === 0 ? <div className="empty"><strong>No MCP configurations found</strong><p>Register an existing JSON or TOML configuration file to manage it.</p></div> : (
                 <div className="mcp-configs">
-                  {mcpConfigurations.map((config) => (
+                  {visibleMcp.map((config) => (
                     <button className={selectedMcpPath === config.path ? "mcp-config selected" : "mcp-config"} key={config.path} onClick={() => { setSelectedMcpPath(config.path); if (editingMcpName) stopEditingMcpServer(); }}>
                       <span><strong>{config.label}</strong><small>{config.servers.length} configured server(s)</small></span>
                       {config.error && <span className="tag risk-medium">Read error</span>}
@@ -1012,6 +1067,11 @@ function App() {
                     </button>
                   ))}
                 </div>
+              )}
+              {leftoverMcp.length > 0 && (
+                <button className="text-button leftover-toggle" onClick={() => { setShowLeftoverMcp(!showLeftoverMcp); stopEditingMcpServer(); }}>
+                  {showLeftoverMcp ? "Hide" : "Show"} {leftoverMcp.length} from agents that aren't installed
+                </button>
               )}
             </section>
             {selectedMcpPath && (
@@ -1028,6 +1088,7 @@ function App() {
                           <span>
                             <strong>{name}</strong>
                             <small>{detail?.status ?? "Configured · connection not verified"}</small>
+                            {detail?.remote && <small>Connects to a URL; change it in the configuration file</small>}
                             {detail?.duplicate && <small className="mcp-warning">Duplicate server name found in registered configurations</small>}
                             {detail?.compatibleAgents.length ? <small>Compatible: {detail.compatibleAgents.join(", ")}</small> : <small>Compatible agents: not inferred</small>}
                             <small>Permissions: {detail?.permissions.join("; ") ?? "No explicit permission policy"}</small>
@@ -1037,14 +1098,14 @@ function App() {
                           <input
                             className="mcp-secret"
                             type="password"
-                            value={mcpSecret}
-                            onChange={(event) => setMcpSecret(event.target.value)}
+                            value={mcpSecrets[mcpSecretKey(name)] ?? ""}
+                            onChange={(event) => setMcpSecrets((current) => ({ ...current, [mcpSecretKey(name)]: event.target.value }))}
                             placeholder="OS credential"
                             aria-label={`Credential for ${name}`}
                           />
-                          <button className="secondary" onClick={() => storeMcpCredential(name)} disabled={!mcpSecret}>Store</button>
+                          <button className="secondary" onClick={() => storeMcpCredential(name)} disabled={!mcpSecrets[mcpSecretKey(name)]}>Store</button>
                           {detail?.credentialStored && <button className="text-button" onClick={() => removeMcpCredential(name)}>Remove credential</button>}
-                          <button className="secondary" onClick={() => editMcpServer(name, detail?.command ?? "", detail?.args ?? [])}>Edit</button>
+                          {!detail?.remote && <button className="secondary" onClick={() => editMcpServer(name, detail?.command ?? "", detail?.args ?? [])}>Edit</button>}
                           <button className="text-button" onClick={() => removeMcpServer(name)}>Remove</button>
                         </div>
                       );
@@ -1155,7 +1216,7 @@ function App() {
             <section className="panel settings-card">
               <div className="panel-heading"><h2>Backup and restore</h2></div>
               <div className="settings-body">
-                <p>Backups contain copies of managed skill folders. Restore adds skills without overwriting existing folders.</p>
+                <p>Backups contain copies of managed skill folders. Restore adds missing skills and leaves existing folders unchanged.</p>
                 <button className="primary wide" onClick={createBackup} disabled={Boolean(busy)}>Create skill backup</button>
                 <button className="secondary wide" onClick={restoreBackup} disabled={Boolean(busy)}>Restore from backup folder</button>
               </div>
@@ -1227,12 +1288,12 @@ function App() {
             <div className="dialog-head"><div><p className="eyebrow">SYNCHRONIZE</p><h2>{selectedSkill.name}</h2></div><button onClick={() => setSelectedSkill(null)}>×</button></div>
             <p>Select the coding agents that should receive this skill. Agents set to the global directory don't need a copy.</p>
             <div className="dialog-agents">
-              {state.agents.map((agent) => (
-                <label key={agent.id} className={!agent.detected || agent.usesGlobalDirectory ? "disabled" : ""}>
+              {detectedAgents.map((agent) => (
+                <label key={agent.id} className={agent.usesGlobalDirectory ? "disabled" : ""}>
                   <input
                     type="checkbox"
                     checked={selectedAgents.includes(agent.id)}
-                    disabled={!agent.detected || agent.usesGlobalDirectory}
+                    disabled={agent.usesGlobalDirectory}
                     onChange={(event) => setSelectedAgents((current) => event.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id))}
                   />
                   <span><strong>{agent.name}</strong><small>{agent.usesGlobalDirectory ? "Uses the global directory" : agent.skillPath || "No directory configured"}</small></span>
@@ -1281,13 +1342,13 @@ function App() {
               {activeAgent && (
                 <span className="active-agent-note" title={activeAgent.project ?? undefined}>
                   Active: {activeAgent.application}
-                  {activeAgent.agentName ? ` · Detected ${activeAgent.agentName}` : " · Agent not identified"}
+                  {detectedAgents.some((agent) => agent.id === activeAgent.agentId) ? ` · Detected ${activeAgent.agentName}` : " · Agent not identified"}
                 </span>
               )}
               <label htmlFor="launcher-agent">Target agent</label>
               <select id="launcher-agent" value={launcherAgentId} onChange={(event) => setLauncherAgentId(event.target.value)}>
                 <option value="">Select an agent...</option>
-                {state.agents.filter((agent) => agent.detected).map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                {detectedAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
               </select>
               <button className="primary" onClick={copyInvocationPrompt} disabled={!launcherSkillId || !launcherAgentId || Boolean(busy)}>
                 Copy invocation prompt

