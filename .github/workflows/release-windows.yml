@@ -1,0 +1,105 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  attestations: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify signing secrets
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_PFX_BASE64 -or -not $env:WINDOWS_PFX_PASSWORD) {
+            throw "WINDOWS_PFX_BASE64 and WINDOWS_PFX_PASSWORD are required for Windows releases."
+          }
+
+      - name: Restore signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "uasm-code-signing.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+          "WINDOWS_PFX_PATH=$pfxPath" >> $env:GITHUB_ENV
+          "WINDOWS_PFX_PASSWORD=$env:WINDOWS_PFX_PASSWORD" >> $env:GITHUB_ENV
+          "REQUIRE_WINDOWS_SIGNATURE=1" >> $env:GITHUB_ENV
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build and sign Windows installer
+        run: npm run tauri -- build --bundles nsis
+
+      - name: Verify signed artifacts
+        shell: pwsh
+        run: |
+          $bundleDir = "src-tauri\target\release\bundle\nsis"
+          $installer = Get-ChildItem $bundleDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "The NSIS installer was not produced."
+          }
+
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+          if ($signature.Status -ne "Valid") {
+            throw "The installer signature is not valid: $($signature.StatusMessage)"
+          }
+
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "INSTALLER_PATH=$($installer.FullName)" >> $env:GITHUB_ENV
+          "INSTALLER_SHA256=$hash" >> $env:GITHUB_ENV
+
+      - name: Create SHA-256 checksum
+        shell: pwsh
+        run: |
+          $installerName = [IO.Path]::GetFileName($env:INSTALLER_PATH)
+          "$($env:INSTALLER_SHA256)  $installerName" |
+            Set-Content -Encoding ascii "$($env:RUNNER_TEMP)\$($installerName).sha256"
+          "CHECKSUM_PATH=$($env:RUNNER_TEMP)\$($installerName).sha256" >> $env:GITHUB_ENV
+
+      - name: Attest installer
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: ${{ env.INSTALLER_PATH }}
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+Windows x64 installer for ${{ github.ref_name }}.
+
+SHA-256: $env:INSTALLER_SHA256
+
+This release is Authenticode-signed and timestamped.
+"@
+          gh release create "${{ github.ref_name }}" `
+            --repo "${{ github.repository }}" `
+            --title "Universal Agent Skill Manager ${{ github.ref_name }}" `
+            --notes $notes `
+            "$env:INSTALLER_PATH#$([IO.Path]::GetFileName($env:INSTALLER_PATH))" `
+            "$env:CHECKSUM_PATH#$([IO.Path]::GetFileName($env:CHECKSUM_PATH))"

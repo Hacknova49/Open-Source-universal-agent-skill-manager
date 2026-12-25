@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Universal Agent Skill Manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.universalagents.skillmanager",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -26,6 +26,21 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "signCommand": {
+        "cmd": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "scripts/sign-windows.ps1",
+          "%1"
+        ]
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

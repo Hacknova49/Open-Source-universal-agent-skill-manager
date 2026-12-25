@@ -1249,3 +1249,450 @@ fn credential_variables_must_be_valid_names() {
         Some(1)
     );
 }
+
+/// A library with Claude Code's own skill folder, ready to be connected.
+fn claude_folder(home: &TestHome) -> PathBuf {
+    home.root.join("home").join(".claude").join("skills")
+}
+
+fn connect(agents: &[&str], share_all: bool, keep_backup: bool) -> GlobalSwitchResult {
+    let agents = agents.iter().map(|agent| agent.to_string()).collect();
+    connect_agents_blocking(agents, true, share_all, keep_backup).unwrap()
+}
+
+fn synchronize() -> GlobalSyncReport {
+    reconcile_global_links(std::time::Duration::ZERO).unwrap()
+}
+
+fn skill_text(folder: &Path) -> String {
+    fs::read_to_string(folder.join("SKILL.md")).unwrap_or_default()
+}
+
+#[test]
+fn connecting_an_agent_moves_its_skills_into_the_global_directory() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    home.add_skill("Design/shared", "library version");
+    home.add_skill("same", "same");
+    write_skill(&own.join("mine"), "mine");
+    write_skill(&own.join("shared"), "agent version");
+    write_skill(&own.join("same"), "same");
+    write_skill(&own.join(".system").join("tool"), "built in");
+    fs::write(own.join("notes.txt"), "keep").unwrap();
+
+    let plan = preview_global_switch(vec!["claude".into()]).unwrap();
+    let actions = plan.agents[0]
+        .skills
+        .iter()
+        .map(|skill| (skill.folder.as_str(), skill.action.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actions,
+        [("mine", "add"), ("same", "same"), ("shared", "replace")]
+    );
+    assert_eq!(plan.agents[0].other_entries, 2);
+    assert!(plan.duplicate_bytes > 0);
+
+    let result = connect(&["claude"], true, false);
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!((result.added, result.replaced, result.unchanged), (1, 1, 1));
+    assert!(result.freed_bytes > 0);
+
+    // The agent still finds everything in its own folder, which is now a link.
+    let view = home.root.join("library").join("Agents").join("claude");
+    assert!(is_directory_link_to(&own, &view));
+    assert_eq!(skill_text(&own.join("mine")), "mine");
+    assert_eq!(skill_text(&own.join("shared")), "agent version");
+    assert_eq!(skill_text(&own.join(".system").join("tool")), "built in");
+    assert_eq!(fs::read_to_string(own.join("notes.txt")).unwrap(), "keep");
+
+    // Each skill is stored once, in the library; the replaced version is kept.
+    let library = home.skills();
+    assert_eq!(skill_text(&library.join("mine")), "mine");
+    assert_eq!(
+        skill_text(&library.join("Design").join("shared")),
+        "agent version"
+    );
+    // The agent's folder holds normal folders whose files are the library's files.
+    assert!(!is_link(&view.join("mine")) && view.join("mine").join("SKILL.md").is_file());
+    assert_eq!(
+        get_app_state().unwrap().storage_size_bytes,
+        storage_usage_bytes(&home.root.join("library"))
+            - storage_usage_bytes(&view.join("mine"))
+            - storage_usage_bytes(&view.join("shared"))
+            - storage_usage_bytes(&view.join("same"))
+    );
+    let backup = PathBuf::from(result.backup_path.unwrap());
+    assert_eq!(
+        skill_text(&backup.join("replaced").join("shared-1")),
+        "library version"
+    );
+    let leftovers = fs::read_dir(own.parent().unwrap()).unwrap().count();
+    assert_eq!(leftovers, 1, "the original folder was removed");
+
+    let claude = detect_agents()
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.id == "claude")
+        .unwrap();
+    assert!(claude.connected && claude.uses_global_directory);
+    assert_eq!(claude.connection_problem, None);
+    assert_eq!(claude.skill_count, 4);
+    assert!(
+        get_capability_matrix()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.agent_id == "claude")
+            .all(|entry| entry.status == "enabled" && entry.connected)
+    );
+    assert!(set_agent_skill_directory("claude".into(), None).is_err());
+}
+
+#[test]
+fn connected_agents_stay_in_step_with_the_library() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    let codex = home.root.join("home").join(".codex").join("skills");
+    write_skill(&own.join("first"), "first");
+    connect(&["claude", "codex"], true, true);
+    assert_eq!(skill_text(&codex.join("first")), "first");
+
+    // A skill added to the library reaches every connected agent.
+    let added = home.add_skill("added", "added");
+    assert_eq!(synchronize().linked, 2);
+    assert_eq!(skill_text(&own.join("added")), "added");
+
+    // A skill that an agent writes into its own folder moves into the library.
+    write_skill(&own.join("made-by-agent"), "made");
+    let report = synchronize();
+    assert_eq!((report.adopted, report.problems.len()), (1, 0));
+    assert_eq!(skill_text(&home.skills().join("made-by-agent")), "made");
+    assert_eq!(skill_text(&codex.join("made-by-agent")), "made");
+
+    // An edit in place through one agent's folder is the same file for all of them.
+    fs::write(codex.join("first").join("SKILL.md"), "edited").unwrap();
+    assert_eq!(skill_text(&own.join("first")), "edited");
+    assert_eq!(skill_text(&home.skills().join("first")), "edited");
+    assert!(!synchronize().changed());
+
+    // An editor that saves a new file breaks the hard link; the edit is shared again.
+    fs::remove_file(codex.join("first").join("SKILL.md")).unwrap();
+    fs::write(codex.join("first").join("SKILL.md"), "saved as a new file").unwrap();
+    assert_eq!(skill_text(&own.join("first")), "edited");
+    assert_eq!(synchronize().problems, Vec::<String>::new());
+    assert_eq!(
+        skill_text(&home.skills().join("first")),
+        "saved as a new file"
+    );
+    assert_eq!(skill_text(&own.join("first")), "saved as a new file");
+    let backups = home.root.join("library").join("Backups");
+    assert!(
+        fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.path().join("replaced").exists()),
+        "an edit is not a conflict, so no old version is kept"
+    );
+    fs::write(home.skills().join("first").join("SKILL.md"), "edited").unwrap();
+    assert_eq!(skill_text(&codex.join("first")), "edited");
+
+    // Deleting a skill from an agent's folder turns it off for that agent only.
+    fs::remove_dir_all(own.join("made-by-agent")).unwrap();
+    synchronize();
+    assert!(!own.join("made-by-agent").exists());
+    assert!(codex.join("made-by-agent").exists());
+    assert!(home.skills().join("made-by-agent").exists());
+
+    // A folder that lost everything at once is filled again.
+    for entry in fs::read_dir(&own).unwrap().flatten() {
+        fs::remove_dir_all(entry.path()).unwrap();
+    }
+    synchronize();
+    assert_eq!(skill_text(&own.join("first")), "edited");
+    assert_eq!(skill_text(&own.join("added")), "added");
+    assert!(!own.join("made-by-agent").exists());
+    assert_eq!(skill_text(&home.skills().join("first")), "edited");
+
+    // Folder links can be used instead of real files, and switched back.
+    set_global_link_style("codex".into(), "link".into()).unwrap();
+    assert!(is_directory_link_to(
+        &codex.join("first"),
+        &home.skills().join("first")
+    ));
+    set_global_link_style("codex".into(), "mirror".into()).unwrap();
+    assert!(!is_link(&codex.join("first")));
+    assert_eq!(skill_text(&codex.join("first")), "edited");
+
+    // A skill can be turned off for one agent.
+    let id = format!("{:x}", simple_hash(&added));
+    set_global_skill_enabled("claude".into(), id.clone(), false).unwrap();
+    assert!(!own.join("added").exists());
+    assert!(codex.join("added").exists());
+    set_global_skill_enabled("claude".into(), id, true).unwrap();
+    assert!(own.join("added").exists());
+
+    // A skill removed from the library disappears from the agents.
+    fs::remove_dir_all(&added).unwrap();
+    assert_eq!(synchronize().removed, 2);
+    assert!(fs::symlink_metadata(own.join("added")).is_err());
+
+    // A lost link is made again, and a folder that replaced it is merged.
+    remove_directory_link(&own).unwrap();
+    assert_eq!(synchronize().repaired, 1);
+    assert_eq!(skill_text(&own.join("first")), "edited");
+    remove_directory_link(&own).unwrap();
+    write_skill(&own.join("after-reinstall"), "new");
+    write_skill(&own.join("first"), "rewritten");
+    let report = synchronize();
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert!(is_link(&own));
+    assert_eq!(skill_text(&codex.join("after-reinstall")), "new");
+    assert_eq!(skill_text(&codex.join("first")), "rewritten");
+    assert!(!synchronize().changed());
+}
+
+#[test]
+fn agents_can_keep_their_own_set_of_skills_in_the_global_directory() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    let codex = home.root.join("home").join(".codex").join("skills");
+    home.add_skill("library-only", "text");
+    write_skill(&own.join("for-claude"), "text");
+    write_skill(&codex.join("for-codex"), "text");
+    write_skill(&codex.join("for-claude"), "text");
+    let result = connect(&["claude", "codex"], false, true);
+    assert_eq!((result.added, result.unchanged), (2, 1));
+
+    let names = |folder: &Path| {
+        let mut names = fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&own), ["for-claude"]);
+    assert_eq!(names(&codex), ["for-claude", "for-codex"]);
+    assert_eq!(scan_directory(&home.skills()).len(), 3);
+    // The originals are kept when a backup was asked for.
+    let backup = PathBuf::from(result.backup_path.unwrap());
+    assert!(
+        backup
+            .join("agents")
+            .join("claude")
+            .join("for-claude")
+            .is_dir()
+    );
+}
+
+#[test]
+fn disconnecting_gives_the_agent_its_own_copies_again() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    write_skill(&own.join("mine"), "mine");
+    fs::write(own.join("notes.txt"), "keep").unwrap();
+    connect(&["claude"], true, false);
+
+    let agents = disconnect_agent_from_global("claude".into()).unwrap();
+    let claude = agents.iter().find(|agent| agent.id == "claude").unwrap();
+    assert!(!claude.connected && !claude.uses_global_directory);
+    assert!(!is_link(&own) && !is_link(&own.join("mine")));
+    assert_eq!(skill_text(&own.join("mine")), "mine");
+    assert_eq!(fs::read_to_string(own.join("notes.txt")).unwrap(), "keep");
+    assert_eq!(skill_text(&home.skills().join("mine")), "mine");
+    assert!(
+        !home
+            .root
+            .join("library")
+            .join("Agents")
+            .join("claude")
+            .exists()
+    );
+    assert!(disconnect_agent_from_global("claude".into()).is_err());
+}
+
+#[test]
+fn connected_agents_follow_a_moved_library_and_refuse_foreign_links() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    write_skill(&own.join("mine"), "mine");
+    fs::write(own.join("notes.txt"), "keep").unwrap();
+    connect(&["claude"], true, false);
+
+    let moved = home.root.join("moved");
+    initialize_storage_layout(&moved).unwrap();
+    copy_directory(
+        &home.skills().join("mine"),
+        &moved.join("Skills").join("mine"),
+    )
+    .unwrap();
+    save_storage_path(&moved).unwrap();
+    assert_eq!(synchronize().problems, Vec::<String>::new());
+    assert!(is_directory_link_to(
+        &own,
+        &moved.join("Agents").join("claude")
+    ));
+    assert_eq!(skill_text(&own.join("mine")), "mine");
+    fs::write(moved.join("Skills").join("mine").join("SKILL.md"), "moved").unwrap();
+    assert_eq!(skill_text(&own.join("mine")), "moved");
+    assert_eq!(fs::read_to_string(own.join("notes.txt")).unwrap(), "keep");
+
+    // A folder that the user already linked somewhere else is not taken over.
+    let codex = home.root.join("home").join(".codex").join("skills");
+    let dotfiles = home.root.join("dotfiles");
+    write_skill(&dotfiles.join("theirs"), "theirs");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    create_folder_link(&dotfiles, &codex).unwrap();
+    let plan = preview_global_switch(vec!["codex".into()]).unwrap();
+    assert!(plan.agents[0].blocked.is_some());
+    let result = connect(&["codex"], true, false);
+    assert!(result.connected.is_empty());
+    assert!(is_directory_link_to(&codex, &dotfiles));
+}
+
+#[test]
+fn changes_made_through_an_agents_linked_folder_are_noticed() {
+    let home = TestHome::new();
+    let folder = home.root.join("library").join("Agents").join("claude");
+    let own = claude_folder(&home);
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    create_folder_link(&folder, &own).unwrap();
+
+    // The watcher is on the library; the agent writes through its own, linked folder.
+    let (sender, events) = std::sync::mpsc::channel();
+    let mut watcher = RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event {
+                let _ = sender.send(event.paths);
+            }
+        },
+        Config::default(),
+    )
+    .unwrap();
+    watcher
+        .watch(
+            &home.root.join("library").join("Agents"),
+            RecursiveMode::Recursive,
+        )
+        .unwrap();
+    write_skill(&own.join("made-by-agent"), "text");
+    let paths = events
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a skill written through the link raises a file event");
+    assert_eq!(file_event_scope(&paths, &[own.clone()]), (true, true));
+
+    // Next to the agent's own folder, only that folder itself matters.
+    let beside = |name: &str| vec![own.parent().unwrap().join(name)];
+    assert_eq!(
+        file_event_scope(&beside("history.jsonl"), &[own.clone()]),
+        (false, false)
+    );
+    assert_eq!(
+        file_event_scope(&beside("skills"), &[own.clone()]),
+        (false, true)
+    );
+    assert_eq!(file_event_scope(&[], &[own]), (true, true));
+}
+
+#[test]
+fn copied_skills_are_counted_as_used_space() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    write_skill(&own.join("mine"), "some text that takes space");
+    connect(&["claude"], true, false);
+    let library = home.root.join("library");
+    let all = storage_usage_bytes(&library);
+    let skill = storage_usage_bytes(&library.join("Agents").join("claude").join("mine"));
+    let claude = || {
+        let agents = detect_agents().unwrap();
+        agents
+            .into_iter()
+            .find(|agent| agent.id == "claude")
+            .unwrap()
+    };
+    assert_eq!(get_app_state().unwrap().storage_size_bytes, all - skill);
+    assert_eq!(claude().copied_skills, 0);
+    assert!(mirror_directory(&home.skills().join("mine"), &home.root.join("again")).unwrap());
+
+    // On a drive without hard links the skill is a copy, and its space is real.
+    db().unwrap()
+        .execute("UPDATE global_entries SET shared=0", [])
+        .unwrap();
+    assert_eq!(get_app_state().unwrap().storage_size_bytes, all);
+    assert_eq!(claude().copied_skills, 1);
+}
+
+/// Makes detection independent of the programs on the computer that runs the tests.
+fn install_only(agents: &[&str]) {
+    for agent in agent_definitions() {
+        let presence = if agents.contains(&agent.id) {
+            "shown"
+        } else {
+            "hidden"
+        };
+        set_agent_presence(agent.id.into(), Some(presence.into())).unwrap();
+    }
+}
+
+#[test]
+fn choosing_the_global_directory_is_all_a_new_user_does() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    let codex = home.root.join("home").join(".codex").join("skills");
+    let copilot = home.root.join("home").join(".copilot").join("skills");
+    let shared = shared_skill_directory();
+    write_skill(&own.join("from-claude"), "claude");
+    write_skill(&codex.join("from-codex"), "codex");
+    write_skill(&shared.join("from-shared"), "shared");
+    fs::write(shared.join("lock.json"), "{}").unwrap();
+    install_only(&["claude", "codex"]);
+    let run = || auto_connect_blocking(std::time::Duration::ZERO).unwrap().0;
+    let connected = |id: &str| {
+        let agents = detect_agents().unwrap();
+        agents.iter().any(|agent| agent.id == id && agent.connected)
+    };
+
+    // Libraries from before this setting are left alone until the user turns it on.
+    assert!(run().connected.is_empty() && !is_link(&own));
+
+    save_auto_connect(true).unwrap();
+    let result = run();
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!((result.connected.len(), result.added), (2, 3));
+    for folder in [&own, &codex] {
+        for (skill, contents) in [
+            ("from-claude", "claude"),
+            ("from-codex", "codex"),
+            ("from-shared", "shared"),
+        ] {
+            assert_eq!(skill_text(&folder.join(skill)), contents);
+        }
+    }
+    // The shared folder would show its skill a second time; the original is backed up.
+    assert!(!shared.join("from-shared").exists() && shared.join("lock.json").is_file());
+    let kept = fs::read_dir(home.root.join("library").join("Backups"))
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.path().join("originals").join("from-shared").is_dir());
+    assert!(kept);
+
+    // An agent installed later is connected too.
+    install_only(&["claude", "codex", "copilot"]);
+    assert_eq!(run().connected, ["GitHub Copilot"]);
+    assert_eq!(skill_text(&copilot.join("from-claude")), "claude");
+
+    // An agent the user disconnects stays out, and the shared folder is then left alone.
+    disconnect_agent_from_global("codex".into()).unwrap();
+    write_skill(&shared.join("later"), "later");
+    assert!(run().connected.is_empty() && !connected("codex"));
+    assert!(shared.join("later").exists());
+
+    // Turning the setting on again includes it.
+    save_auto_connect(true).unwrap();
+    assert_eq!(run().connected, ["OpenAI Codex"]);
+    assert_eq!(skill_text(&own.join("later")), "later");
+    let again = run();
+    assert!(again.connected.is_empty() && again.added + again.unchanged == 0);
+}

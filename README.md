@@ -25,8 +25,8 @@ You can also register another coding agent by selecting its skill directory. UAS
 ## Getting started
 
 1. Open Universal Agent Skill Manager.
-2. Choose a folder for your skill library. UASM keeps the main copy of every skill there.
-3. Optionally, give individual agents a different directory from **Coding Agents**.
+2. Choose a folder for your skill library, the global directory. UASM finds the installed agents, moves their skills there, and connects them. Nothing else is needed.
+3. Optionally, disconnect individual agents or give them a different directory from **Coding Agents**.
 4. Import a skill folder or ZIP file, preview a GitHub repository, or provide a ZIP archive URL.
 5. Review the static inspection findings before installing a staged skill, then choose the agents that should receive it.
 6. Search, organize, synchronize, export, and invoke skills from the Skill Explorer.
@@ -45,11 +45,32 @@ When central skill storage is configured, UASM watches it for external file chan
 
 Use **Edit category** on a skill card to assign a custom category without changing the skill files. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 
-## Global and custom skill directories
+## The global directory
 
-By default, every agent uses its own folder (such as `~/.claude/skills`), where it discovers skills automatically. After installing a skill, UASM offers to synchronize it to your agents. In **Coding Agents** you can choose a custom directory for an agent, or set it to the global directory, which is the library itself.
+Agents only search their own skill folder (such as `~/.claude/skills`), so skills end up copied into every agent. Connecting an agent to the global directory ends that:
 
-This setting controls where UASM looks and which path its prompts reference. It does not change the agent's own configuration, and most agents do not search the global directory by themselves. Earlier versions set every agent to the global directory; those libraries keep that setting, and the dashboard offers to switch the agents to their own folders.
+- The agent's skills move into the library. A skill that is already there is replaced, the replaced version is kept in `Backups`, and identical copies are merged.
+- The library gets a folder for each connected agent, `Agents/<agent>`, and the agent's own skill folder becomes a link to it (a junction on Windows, which needs no administrator rights or Developer Mode). The agent keeps looking where it always looked.
+- In that folder each skill is a normal folder whose files are hard links to the library's files. A skill is stored once however many agents use it, and no agent mistakes it for a link; several agents skip linked skill folders. You can switch an agent to folder links in **Coding Agents**.
+
+This happens automatically when you choose the library folder for the first time. An agent installed later is connected within about ten minutes, or at the next start. Skills in the shared `~/.agents/skills` folder, which several agents read, also move into the library, once every installed agent is connected. The originals are kept in `Backups`. An agent you disconnect, or give its own directory, stays that way. Libraries from earlier versions keep automatic connection off until you turn it on in **Settings**.
+
+To connect agents yourself, use **Connect to global directory** on the dashboard or in **Coding Agents**. UASM first shows what it found for each agent: new skills, copies the library already has, and skills that replace the library's version. You choose whether to copy the agents' skills, whether every agent gets every skill, and whether to keep a backup of the original folders.
+
+After that, UASM keeps connected agents in step with the library while it runs, also from the tray:
+
+- A skill added to the library appears for every connected agent. A removed skill disappears.
+- A skill that an agent or installer writes into the agent's folder moves into the library and reaches the other agents.
+- UASM notices these changes as they happen, also when an agent writes through its own, linked folder, and checks again every ten minutes in case a change was missed.
+- An edit to a skill in one place is the same edit everywhere. If an editor replaced the file instead of changing it, UASM shares the new version within a few seconds.
+- Deleting a skill from an agent's folder turns it off for that agent only. Turn skills on and off per agent in **Capabilities**.
+- A link that an agent's update removed is made again, and a folder that replaced it is merged.
+
+**Disconnect** gives an agent a normal folder again, with its own copy of each skill it used. The library keeps every skill.
+
+Limits: if the library's drive does not support hard links, skills are placed as copies; **Coding Agents** then says so, and the copies are counted in the storage used. The library must be on a local drive, because an agent's folder cannot be linked to a network drive, and a cloud-synced folder such as OneDrive does not sync links. Files that an agent keeps in its skill folder for itself, such as Codex's `.system` folder, stay in that agent's folder inside the library and are not shared. Whether an agent follows a linked skill folder depends on the agent and its version; if an agent stops finding skills, disconnect it.
+
+Without a connection, an agent uses its own folder, or a custom directory chosen in **Coding Agents**, and you synchronize skills to it one by one. Earlier versions could set an agent to the global directory without connecting it; such an agent does not find skills by itself, and the dashboard offers to connect it.
 
 If the library cannot be found, for example because its drive is disconnected, UASM shows where it expected the library and lets you try again.
 
@@ -60,7 +81,7 @@ UASM supports two synchronization methods:
 - **Managed copy:** Creates an independent copy in the selected agent directory.
 - **Directory symbolic link:** Connects the agent directory to the central copy. Windows may require Developer Mode or elevated permissions.
 
-UASM will not take over a skill directory it does not manage. When a managed copy is synchronized again, UASM updates it only if the installed copy is unchanged; it keeps a recovery backup first. Local edits are preserved and block automatic updates or removal. Managed integrations can be removed from the Capability Explorer. Uninstall integrations before changing an agent's configured directory or relocating central storage.
+UASM will not take over a skill directory it does not manage. When a managed copy is synchronized again, UASM updates it only if the installed copy is unchanged; it keeps a recovery backup first. Local edits are preserved and block automatic updates or removal. Managed integrations can be removed from the Capability Explorer. Uninstall integrations before changing an agent's configured directory or relocating central storage. Connected agents need none of this: connecting replaces their integrations, and they follow the library when it moves.
 
 ## Invocation and shortcuts
 
@@ -93,3 +114,9 @@ Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/), then run 
 - `npm run tauri build` creates an installer.
 
 The interface keeps its state in `src/hooks`, with one component per view and dialog in `src/components`. The backend has one module per area in `src-tauri/src`.
+
+## Windows release security
+
+Windows release binaries must be Authenticode-signed and RFC 3161 timestamped before publication. Add a code-signing PFX as the repository secrets `WINDOWS_PFX_BASE64` and `WINDOWS_PFX_PASSWORD`; the release workflow refuses to publish an unsigned binary.
+
+Signed releases should use the same approved certificate for every release, and the asset SHA-256 checksum should be published alongside the installer. Microsoft Defender false-positive reports can be submitted through the [Microsoft Security Intelligence portal](https://www.microsoft.com/wdsi/filesubmission).

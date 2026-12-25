@@ -463,5 +463,9 @@ pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<S
     let report = inspect_skill_path(&destination)?;
     persist_security_report(&report)?;
     let _ = fs::remove_dir_all(&source);
+    // Connected agents get the new skill at once.
+    if let Err(error) = reconcile_locked(SETTLE) {
+        eprintln!("{error}");
+    }
     Ok(scan_central_skills(&skill_storage)?)
 }

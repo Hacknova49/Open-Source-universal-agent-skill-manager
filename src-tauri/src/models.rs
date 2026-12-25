@@ -20,6 +20,16 @@ pub(crate) struct Agent {
     pub(crate) manual_path: Option<String>,
     pub(crate) native_path: Option<String>,
     pub(crate) uses_global_directory: bool,
+    /// The agent's own skill folder is a link into the global directory, so the agent
+    /// finds every library skill by itself.
+    pub(crate) connected: bool,
+    /// Why a connected agent cannot reach the global directory right now.
+    pub(crate) connection_problem: Option<String>,
+    /// How a connected agent's folder shows skills: "mirror" (real files) or "link".
+    pub(crate) link_style: Option<String>,
+    /// Skills in a connected agent's folder that are copies: the library's drive refused
+    /// hard links, so they take their space a second time.
+    pub(crate) copied_skills: usize,
     pub(crate) skill_count: usize,
     pub(crate) supports_native_skills: bool,
 }
@@ -47,6 +57,8 @@ pub(crate) struct AppState {
     /// The configured library when it cannot be found, for example on an unplugged drive.
     pub(crate) missing_storage_path: Option<String>,
     pub(crate) storage_size_bytes: u64,
+    /// Installed agents are connected to the global directory automatically.
+    pub(crate) auto_connect: bool,
     pub(crate) agents: Vec<Agent>,
     pub(crate) skills: Vec<Skill>,
 }
@@ -145,6 +157,8 @@ pub(crate) struct CapabilityEntry {
     pub(crate) agent_name: String,
     pub(crate) status: String,
     pub(crate) managed: bool,
+    /// The agent is connected to the global directory, so the skill can be switched.
+    pub(crate) connected: bool,
     pub(crate) detail: String,
 }
 

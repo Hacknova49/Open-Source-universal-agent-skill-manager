@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { ShortcutSettings, View, Agent, Skill, AppState, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult } from "../types";
+import type { ShortcutSettings, View, Agent, Skill, AppState, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport } from "../types";
 import { pickDetectedAgent } from "../utils/agents";
-import { exportFileName } from "../utils/format";
+import { exportFileName, formatBytes } from "../utils/format";
 import { useMcp } from "./useMcp";
 import { useShortcuts } from "./useShortcuts";
 
@@ -37,6 +37,9 @@ export function useUasm() {
   const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
   const [activeAgent, setActiveAgent] = useState<ActiveAgent | null>(null);
+  const [setupAutoConnect, setSetupAutoConnect] = useState(true);
+  const [globalSwitch, setGlobalSwitch] = useState<GlobalSwitchPlan | null>(null);
+  const [globalSwitchOptions, setGlobalSwitchOptions] = useState({ importSkills: true, shareAll: true, keepBackup: true });
   const agents = state?.agents ?? [];
   const detectedAgents = agents.filter((agent) => agent.detected);
   const otherAgents = agents.filter((agent) => !agent.detected);
@@ -44,7 +47,9 @@ export function useUasm() {
   const capabilityAgents = agents.filter((agent) =>
     agent.detected || capabilities.some((entry) => entry.agentId === agent.id && entry.managed));
   // Most agents only look in their own folder, so these need a manual prompt for every skill.
-  const agentsOnGlobalDirectory = detectedAgents.filter((agent) => agent.usesGlobalDirectory && agent.nativePath);
+  const agentsOnGlobalDirectory = detectedAgents.filter((agent) => agent.usesGlobalDirectory && agent.nativePath && !agent.connected);
+  const connectedAgents = detectedAgents.filter((agent) => agent.connected);
+  const unconnectedAgents = detectedAgents.filter((agent) => !agent.connected);
 
   const mcp = useMcp(agents, setError);
   const shortcuts = useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage });
@@ -194,6 +199,7 @@ export function useUasm() {
       // A skill in the library reaches an agent only after it is synchronized.
       const added = skills.find((skill) => !state?.skills.some((known) => known.id === skill.id));
       if (added && detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
+      else if (added && connectedAgents.length > 0) setStatusMessage(`"${added.name}" is now available to ${connectedAgents.map((agent) => agent.name).join(", ")}.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -205,7 +211,11 @@ export function useUasm() {
     refresh().catch((reason) => setError(String(reason)));
     let unlisten: (() => void) | undefined;
     let unlistenStorage: (() => void) | undefined;
+    let unlistenAgents: (() => void) | undefined;
     let refreshTimer: number | undefined;
+    listen<string>("uasm://agents-connected", (event) => {
+      setStatusMessage(`Connected ${event.payload} to the global directory automatically.`);
+    }).then((stop) => { unlistenAgents = stop; }).catch((reason) => setError(String(reason)));
     listen<string>("uasm://launcher-open", async (event) => {
       setLauncherSkillId(event.payload);
       const current = await invoke<AppState>("get_app_state");
@@ -229,6 +239,7 @@ export function useUasm() {
     return () => {
       unlisten?.();
       unlistenStorage?.();
+      unlistenAgents?.();
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, []);
@@ -240,8 +251,20 @@ export function useUasm() {
     setBusy("Setting up storage...");
     setError("");
     try {
+      const firstRun = !state?.initialized && !state?.missingStoragePath;
       const command = state?.initialized ? "move_storage_directory" : "set_storage_directory";
-      setState(await invoke<AppState>(command, { path: result }));
+      const next = await invoke<AppState>(command, { path: result });
+      if (firstRun) {
+        // Choosing the folder is all the user does: agents and their skills follow.
+        setBusy("Connecting your agents and collecting their skills...");
+        try {
+          const connected = await invoke<GlobalSwitchResult>("set_auto_connect", { enabled: setupAutoConnect });
+          if (setupAutoConnect) showGlobalSwitchResult(connected);
+        } catch (reason) {
+          setError(String(reason));
+        }
+      }
+      setState(next);
       // Skill IDs change with the library path, so reload everything keyed by them.
       setSelectedSkillIds([]);
       await refresh();
@@ -401,6 +424,132 @@ export function useUasm() {
       setError(String(reason));
     } finally {
       await refresh().catch((reason) => setError(String(reason)));
+      setBusy("");
+    }
+  }
+
+  /** Shows what connecting these agents to the global directory will do. */
+  async function openGlobalSwitch(agents: Agent[]) {
+    setBusy("Looking at the agents' skills...");
+    setError("");
+    try {
+      setGlobalSwitch(await invoke<GlobalSwitchPlan>("preview_global_switch", { agentIds: agents.map((agent) => agent.id) }));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function runGlobalSwitch() {
+    if (!globalSwitch) return;
+    const agentIds = globalSwitch.agents.filter((agent) => !agent.blocked).map((agent) => agent.agentId);
+    setBusy("Connecting agents to the global directory...");
+    setError("");
+    try {
+      const result = await invoke<GlobalSwitchResult>("connect_agents_to_global", {
+        agentIds,
+        importSkills: globalSwitchOptions.importSkills,
+        shareAll: globalSwitchOptions.shareAll,
+        keepBackup: globalSwitchOptions.keepBackup,
+      });
+      setGlobalSwitch(null);
+      showGlobalSwitchResult(result);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      await refresh().catch((reason) => setError(String(reason)));
+      setBusy("");
+    }
+  }
+
+  function showGlobalSwitchResult(result: GlobalSwitchResult) {
+    const moved = result.added + result.replaced;
+    const parts = [
+      result.connected.length > 0 ? `Connected ${result.connected.join(", ")}.` : "No new agent was connected.",
+      moved > 0 ? `${moved} ${moved === 1 ? "skill" : "skills"} moved into the library${result.replaced ? ` (${result.replaced} replaced)` : ""}.` : "",
+      result.unchanged > 0 ? `${result.unchanged} duplicate ${result.unchanged === 1 ? "copy" : "copies"} merged.` : "",
+      result.freedBytes > 0 ? `${formatBytes(result.freedBytes)} freed.` : "",
+      result.backupPath ? `Backup (${formatBytes(result.backupBytes)}) kept at ${result.backupPath}.` : "",
+    ];
+    setStatusMessage(parts.filter(Boolean).join(" "));
+    if (result.warnings.length > 0) setError(result.warnings.join("\n"));
+  }
+
+  /** Turns automatic connection on or off; turning it on connects the installed agents now. */
+  async function setAutoConnect(enabled: boolean) {
+    setBusy(enabled ? "Connecting your agents..." : "Updating settings...");
+    setError("");
+    try {
+      const result = await invoke<GlobalSwitchResult>("set_auto_connect", { enabled });
+      if (enabled) showGlobalSwitchResult(result);
+      else setStatusMessage("New agents are no longer connected automatically. Connected agents stay connected.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      await refresh().catch((reason) => setError(String(reason)));
+      setBusy("");
+    }
+  }
+
+  async function disconnectAgent(agent: Agent) {
+    if (!await confirm(`Disconnect ${agent.name} from the global directory? Its folder gets its own copy of each skill it uses. The library keeps every skill.`)) return;
+    setBusy(`Disconnecting ${agent.name}...`);
+    setError("");
+    try {
+      await invoke<Agent[]>("disconnect_agent_from_global", { agentId: agent.id });
+      setStatusMessage(`${agent.name} uses its own folder again.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      await refresh().catch((reason) => setError(String(reason)));
+      setBusy("");
+    }
+  }
+
+  async function setLinkStyle(agent: Agent, style: "mirror" | "link") {
+    setBusy(`Updating ${agent.name}...`);
+    setError("");
+    try {
+      const agents = await invoke<Agent[]>("set_global_link_style", { agentId: agent.id, style });
+      setState((current) => current ? { ...current, agents } : current);
+      setStatusMessage(style === "link" ? `${agent.name} now sees folder links to the library.` : `${agent.name} now sees real files that are stored once.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Turns a library skill on or off for one connected agent. */
+  async function setGlobalSkill(skill: Skill, agent: Agent, enabled: boolean) {
+    setError("");
+    try {
+      setCapabilities(await invoke<CapabilityEntry[]>("set_global_skill_enabled", { agentId: agent.id, skillId: skill.id, enabled }));
+      const next = await invoke<AppState>("get_app_state");
+      setState(next);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function syncGlobalDirectory() {
+    setBusy("Synchronizing the global directory...");
+    setError("");
+    try {
+      const report = await invoke<GlobalSyncReport>("sync_global_directory");
+      await refresh();
+      const changes = report.linked + report.removed + report.adopted + report.repaired;
+      setStatusMessage(changes === 0
+        ? "Every connected agent is up to date."
+        : `Synchronized: ${report.linked} added, ${report.removed} removed, ${report.adopted} taken into the library, ${report.repaired} repaired.`);
+      const notes = report.copied > 0
+        ? [`${report.copied} ${report.copied === 1 ? "skill was" : "skills were"} copied, because the library's drive doesn't support hard links.`, ...report.problems]
+        : report.problems;
+      if (notes.length > 0) setError(notes.join("\n"));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
       setBusy("");
     }
   }
@@ -596,6 +745,21 @@ export function useUasm() {
     setStagedSkills,
     capabilities,
     activeAgent,
+    setupAutoConnect,
+    setSetupAutoConnect,
+    setAutoConnect,
+    globalSwitch,
+    setGlobalSwitch,
+    globalSwitchOptions,
+    setGlobalSwitchOptions,
+    openGlobalSwitch,
+    runGlobalSwitch,
+    disconnectAgent,
+    setLinkStyle,
+    setGlobalSkill,
+    syncGlobalDirectory,
+    connectedAgents,
+    unconnectedAgents,
     createBackup,
     restoreBackup,
     addSource,

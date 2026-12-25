@@ -10,7 +10,10 @@ pub(crate) fn get_app_state() -> Result<AppState, String> {
     } else {
         Vec::new()
     };
-    let storage_size_bytes = storage.as_deref().map(storage_usage_bytes).unwrap_or(0);
+    let storage_size_bytes = storage
+        .as_deref()
+        .map(|storage| storage_usage_bytes(storage).saturating_sub(mirrored_bytes(storage)))
+        .unwrap_or(0);
     let agents = detect_agents()?;
     Ok(AppState {
         initialized: storage.is_some(),
@@ -19,6 +22,7 @@ pub(crate) fn get_app_state() -> Result<AppState, String> {
             .map(|path| path.to_string_lossy().to_string()),
         storage_path: storage.map(|p| p.to_string_lossy().to_string()),
         storage_size_bytes,
+        auto_connect: auto_connect_enabled(&db()?)?,
         agents,
         skills,
     })
@@ -200,6 +204,10 @@ pub(crate) fn move_storage_directory(
         return Err(format!(
             "Could not activate the new storage location; the old library remains active: {error}"
         ));
+    }
+    // Connected agents follow the library to its new place.
+    if let Err(error) = reconcile_locked(SETTLE) {
+        eprintln!("{error}");
     }
     if let Err(error) = update_storage_watcher(&app) {
         eprintln!("{error}");

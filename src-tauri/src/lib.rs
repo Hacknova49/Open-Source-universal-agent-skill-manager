@@ -1,6 +1,7 @@
 mod agents;
 mod archive;
 mod credentials;
+mod global;
 mod integrations;
 mod launcher;
 mod library;
@@ -17,6 +18,7 @@ mod tests;
 use agents::*;
 use archive::*;
 use credentials::*;
+use global::*;
 use integrations::*;
 use jsonc_parser::{
     ParseOptions,
@@ -107,6 +109,7 @@ pub fn run() {
             if let Err(error) = update_storage_watcher(app.handle()) {
                 eprintln!("{error}");
             }
+            start_global_sync(app.handle().clone());
             let settings = shortcut_settings(app.handle()).map_err(std::io::Error::other)?;
             let manager = app.global_shortcut();
             if let Err(error) = manager.register(settings.launcher_accelerator.as_str()) {
@@ -172,7 +175,14 @@ pub fn run() {
             mcp::remove_mcp_server,
             credentials::set_mcp_credential,
             credentials::delete_mcp_credential,
-            integrations::get_capability_matrix
+            integrations::get_capability_matrix,
+            global::preview_global_switch,
+            global::connect_agents_to_global,
+            global::disconnect_agent_from_global,
+            global::set_global_skill_enabled,
+            global::set_global_link_style,
+            global::sync_global_directory,
+            global::set_auto_connect
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

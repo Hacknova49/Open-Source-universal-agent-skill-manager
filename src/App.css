@@ -326,3 +326,28 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .directory-warning { margin: 8px 0 0; color: var(--amber); font-size: 12px; }
 .setup-card .wide + .wide { margin-top: 10px; }
 .setup-copy strong { overflow-wrap: anywhere; }
+.global-directory-notice.calm { border-left-color: var(--accent); }
+.directory-ok { margin: 8px 0 0; color: var(--green); font-size: 12px; }
+.agent-card .directory-ok, .agent-card .directory-warning { margin: 0 0 10px; }
+.dialog.wide-dialog { width: min(640px, calc(100vw - 32px)); }
+.switch-agents { display: grid; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; margin: 12px 0; }
+.switch-agents details { border-bottom: 1px solid var(--line); padding: 10px 12px; }
+.switch-agents details:last-child { border-bottom: 0; }
+.switch-agents details.blocked { opacity: .6; }
+.switch-agents summary { cursor: pointer; }
+.switch-agents summary span { display: inline-grid; vertical-align: top; }
+.switch-agents small, .switch-options small, .switch-note { color: var(--muted); font-size: 12px; }
+.switch-paths { margin: 8px 0; border-radius: 7px; background: var(--subtle); color: var(--muted); font-size: 12px; padding: 8px 10px; overflow-wrap: anywhere; }
+.switch-skill { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+.switch-skill > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch-add { background: var(--green-soft); color: var(--green); }
+.switch-replace, .switch-keep { background: var(--subtle); color: var(--amber); }
+.switch-options { display: grid; gap: 10px; margin: 12px 0; }
+.switch-options label { display: flex; align-items: flex-start; gap: 10px; }
+.switch-options label.disabled { opacity: .55; }
+.switch-options label span { display: grid; gap: 2px; }
+.switch-note { margin: 8px 0; }
+.alert.inline { white-space: pre-line; }
+.setup-option { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 18px; text-align: left; font-size: 13px; }
+.setup-option span { display: grid; gap: 2px; }
+.setup-option small { color: var(--muted); font-size: 12px; line-height: 1.5; }

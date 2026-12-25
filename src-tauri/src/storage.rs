@@ -18,6 +18,13 @@ pub(crate) fn update_storage_watcher(app: &tauri::AppHandle) -> Result<(), Strin
         return Ok(());
     }
     let app = app.clone();
+    // An agent's own folder is a link into the library. An update of the agent can put a
+    // normal folder in its place, which must be merged and linked again.
+    let own_folders = db()
+        .and_then(|conn| global_links(&conn))
+        .map(|links| links.into_iter().map(|link| link.own_path).collect())
+        .unwrap_or_else(|_| Vec::new());
+    let watched_own_folders = own_folders.clone();
     let mut watcher = RecommendedWatcher::new(
         move |result: notify::Result<notify::Event>| match result {
             Ok(event)
@@ -26,8 +33,15 @@ pub(crate) fn update_storage_watcher(app: &tauri::AppHandle) -> Result<(), Strin
                     EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
                 ) =>
             {
-                if let Err(error) = app.emit("uasm://storage-changed", ()) {
-                    eprintln!("Could not notify the UI about a skill storage change: {error}");
+                let (library_changed, synchronize) =
+                    file_event_scope(&event.paths, &watched_own_folders);
+                if library_changed {
+                    if let Err(error) = app.emit("uasm://storage-changed", ()) {
+                        eprintln!("Could not notify the UI about a skill storage change: {error}");
+                    }
+                }
+                if synchronize {
+                    request_global_sync();
                 }
             }
             Ok(_) => {}
@@ -39,8 +53,64 @@ pub(crate) fn update_storage_watcher(app: &tauri::AppHandle) -> Result<(), Strin
     watcher
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|error| format!("Could not watch skill storage: {error}"))?;
+    // Connected agents write new skills into their folder here.
+    let agent_folders = storage.join(AGENT_FOLDERS);
+    // A failure here must not stop the library from being watched.
+    if agent_folders.is_dir() && !agent_folders.starts_with(&root) {
+        if let Err(error) = watcher.watch(&agent_folders, RecursiveMode::Recursive) {
+            eprintln!("Could not watch the agents' skill folders: {error}");
+        }
+    }
+    let shared = shared_skill_directory();
+    let collects_shared = db()
+        .and_then(|conn| auto_connect_enabled(&conn))
+        .unwrap_or(false);
+    if collects_shared && shared.is_dir() && !is_link(&shared) {
+        if let Err(error) = watcher.watch(&shared, RecursiveMode::Recursive) {
+            eprintln!("Could not watch {}: {error}", shared.display());
+        }
+    }
+    let mut parents = own_folders
+        .iter()
+        .filter_map(|own| own.parent())
+        .filter(|parent| parent.is_dir())
+        .collect::<Vec<_>>();
+    parents.sort();
+    parents.dedup();
+    for parent in parents {
+        if let Err(error) = watcher.watch(parent, RecursiveMode::NonRecursive) {
+            eprintln!("Could not watch {}: {error}", parent.display());
+        }
+    }
     *current = Some(watcher);
     Ok(())
+}
+
+/// Says what a file event needs: a refresh of the displayed library, and a
+/// synchronization of the connected agents. The folders next to an agent's own skill
+/// folder are watched only to notice that folder being replaced; other files there, such
+/// as the agent's settings and history, change all the time and need nothing.
+pub(crate) fn file_event_scope(paths: &[PathBuf], own_folders: &[PathBuf]) -> (bool, bool) {
+    let same = |left: &Path, right: &Path| {
+        let (left, right) = (left.to_string_lossy(), right.to_string_lossy());
+        if cfg!(windows) {
+            left.eq_ignore_ascii_case(&right)
+        } else {
+            left == right
+        }
+    };
+    let beside_own_folder = |path: &PathBuf| {
+        own_folders.iter().any(|own| {
+            matches!((path.parent(), own.parent()), (Some(left), Some(right)) if same(left, right))
+        })
+    };
+    if paths.is_empty() || !paths.iter().all(beside_own_folder) {
+        return (true, true);
+    }
+    let own_folder_changed = paths
+        .iter()
+        .any(|path| own_folders.iter().any(|own| same(path, own)));
+    (false, own_folder_changed)
 }
 
 /// Settings key: agents without their own choice use the central library directly.
@@ -237,8 +307,41 @@ pub(crate) fn db() -> Result<Connection, String> {
             central_hash TEXT NOT NULL,
             installed_hash TEXT NOT NULL,
             PRIMARY KEY(skill_id, agent_id)
+         );
+         CREATE TABLE IF NOT EXISTS global_links (
+            agent_id TEXT PRIMARY KEY,
+            own_path TEXT NOT NULL,
+            view_path TEXT NOT NULL,
+            style TEXT NOT NULL DEFAULT 'mirror'
+         );
+         CREATE TABLE IF NOT EXISTS global_entries (
+            agent_id TEXT NOT NULL,
+            skill_folder TEXT NOT NULL COLLATE NOCASE,
+            hash TEXT NOT NULL,
+            shared INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(agent_id, skill_folder)
+         );
+         CREATE TABLE IF NOT EXISTS global_exclusions (
+            agent_id TEXT NOT NULL,
+            skill_folder TEXT NOT NULL,
+            PRIMARY KEY(agent_id, skill_folder)
          );",
     )
     .map_err(|e| e.to_string())?;
+    // Databases from before this column existed.
+    let has_shared: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('global_entries') WHERE name='shared')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !has_shared {
+        conn.execute(
+            "ALTER TABLE global_entries ADD COLUMN shared INTEGER NOT NULL DEFAULT 1",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(conn)
 }

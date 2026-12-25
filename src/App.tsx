@@ -1,6 +1,7 @@
 import "./App.css";
 import type { View } from "./types";
 import { Icon } from "./components/Icon";
+import { GlobalSwitchDialog } from "./components/dialogs/GlobalSwitchDialog";
 import { LauncherDialog } from "./components/dialogs/LauncherDialog";
 import { MetadataDialog } from "./components/dialogs/MetadataDialog";
 import { SecurityReportDialog } from "./components/dialogs/SecurityReportDialog";
@@ -43,6 +44,8 @@ function App() {
     retryStorage,
     selectedSkillIds,
     setError,
+    setSetupAutoConnect,
+    setupAutoConnect,
     setStatusMessage,
     statusMessage,
     setView,
@@ -80,8 +83,17 @@ function App() {
           <p className="eyebrow">UNIVERSAL AGENT SKILL MANAGER</p>
           <h1>Choose where to keep your skills</h1>
           <p className="setup-copy">
-            UASM keeps the main copy of every skill in this library. When you add a skill, you choose which coding agents get it, and UASM installs it in the folder each agent already searches.
+            This folder is your global directory. Choose it once: UASM collects the skills your coding agents already have, stores each one here, and keeps every agent in step.
           </p>
+          <p className="setup-copy">
+            {detectedAgents.length > 0
+              ? <>Found on this computer: <strong>{detectedAgents.map((agent) => agent.name).join(", ")}</strong>.</>
+              : "No coding agents found yet. UASM connects them when you install them."}
+          </p>
+          <label className="setup-option">
+            <input type="checkbox" checked={setupAutoConnect} onChange={(event) => setSetupAutoConnect(event.target.checked)} />
+            <span><strong>Connect my agents automatically</strong><small>Each agent's skill folder becomes a link to the global directory. The original skills are kept in its Backups folder.</small></span>
+          </label>
           <button className="primary wide" onClick={chooseStorage} disabled={Boolean(busy)}>
             {busy || "Choose library folder"}
           </button>
@@ -154,6 +166,7 @@ function App() {
       <SecurityReportDialog app={app} state={state} />
       <MetadataDialog app={app} state={state} />
       <SyncDialog app={app} state={state} />
+      <GlobalSwitchDialog app={app} state={state} />
       <LauncherDialog app={app} state={state} />
     </main>
   );

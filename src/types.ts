@@ -11,6 +11,13 @@ export type Agent = {
   manualPath: string | null;
   nativePath: string | null;
   usesGlobalDirectory: boolean;
+  /** The agent's own skill folder is a link into the global directory. */
+  connected: boolean;
+  connectionProblem: string | null;
+  /** How a connected agent's folder shows skills: real files or folder links. */
+  linkStyle: "mirror" | "link" | null;
+  /** Skills that are copies, because the library's drive refused hard links. */
+  copiedSkills: number;
   skillCount: number;
   supportsNativeSkills: boolean;
 };
@@ -34,6 +41,8 @@ export type AppState = {
   /** The configured library when it cannot be found, for example on an unplugged drive. */
   missingStoragePath: string | null;
   storageSizeBytes: number;
+  /** Installed agents are connected to the global directory automatically. */
+  autoConnect: boolean;
   agents: Agent[];
   skills: Skill[];
 };
@@ -118,7 +127,54 @@ export type CapabilityEntry = {
   agentName: string;
   status: string;
   managed: boolean;
+  /** The agent is connected to the global directory, so the skill can be switched. */
+  connected: boolean;
   detail: string;
+};
+
+export type GlobalSwitchSkill = {
+  folder: string;
+  name: string;
+  action: "add" | "same" | "replace" | "keep";
+  bytes: number;
+};
+
+export type GlobalSwitchAgent = {
+  agentId: string;
+  agentName: string;
+  ownPath: string;
+  viewPath: string;
+  skills: GlobalSwitchSkill[];
+  otherEntries: number;
+  bytes: number;
+  blocked: string | null;
+};
+
+export type GlobalSwitchPlan = {
+  agents: GlobalSwitchAgent[];
+  librarySkills: number;
+  duplicateBytes: number;
+};
+
+export type GlobalSwitchResult = {
+  connected: string[];
+  added: number;
+  replaced: number;
+  unchanged: number;
+  freedBytes: number;
+  backupPath: string | null;
+  backupBytes: number;
+  warnings: string[];
+};
+
+export type GlobalSyncReport = {
+  linked: number;
+  removed: number;
+  adopted: number;
+  repaired: number;
+  copied: number;
+  pending: boolean;
+  problems: string[];
 };
 
 export type ActiveAgent = {

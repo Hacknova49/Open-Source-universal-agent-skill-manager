@@ -18,7 +18,7 @@ export function SyncDialog({ app }: ViewProps) {
     <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedSkill(null); }}>
       <section className="dialog" role="dialog" aria-modal="true">
         <div className="dialog-head"><div><p className="eyebrow">SYNCHRONIZE</p><h2>{selectedSkill.name}</h2></div><button onClick={() => setSelectedSkill(null)}>×</button></div>
-        <p>Select the coding agents that should receive this skill. Agents set to the global directory can't receive a copy; switch them to their own folder in Agents.</p>
+        <p>Select the coding agents that should receive this skill. Agents connected to the global directory already have it.</p>
         <div className="dialog-agents">
           {detectedAgents.map((agent) => (
             <label key={agent.id} className={agent.usesGlobalDirectory ? "disabled" : ""}>
@@ -28,7 +28,7 @@ export function SyncDialog({ app }: ViewProps) {
                 disabled={agent.usesGlobalDirectory}
                 onChange={(event) => setSelectedAgents((current) => event.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id))}
               />
-              <span><strong>{agent.name}</strong><small>{agent.usesGlobalDirectory ? "Uses the global directory" : agent.skillPath || "No directory configured"}</small></span>
+              <span><strong>{agent.name}</strong><small>{agent.connected ? "Connected to the global directory: gets every skill automatically" : agent.usesGlobalDirectory ? "Set to the global directory but not connected; connect it in Agents" : agent.skillPath || "No directory configured"}</small></span>
             </label>
           ))}
         </div>

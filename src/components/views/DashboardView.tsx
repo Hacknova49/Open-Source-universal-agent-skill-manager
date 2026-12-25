@@ -6,8 +6,10 @@ export function DashboardView({ app, state }: ViewProps) {
     agentsOnGlobalDirectory,
     busy,
     detectedAgents,
+    openGlobalSwitch,
     openLauncher,
     setView,
+    unconnectedAgents,
     useOwnFolders,
   } = app;
 
@@ -15,8 +17,15 @@ export function DashboardView({ app, state }: ViewProps) {
     <>
       {agentsOnGlobalDirectory.length > 0 && (
         <div className="global-directory-notice">
-          <span><strong>{agentsOnGlobalDirectory.map((agent) => agent.name).join(", ")}</strong> may not find your skills automatically, because UASM is set to use the global directory for them. Most agents only look in their own folder.</span>
+          <span><strong>{agentsOnGlobalDirectory.map((agent) => agent.name).join(", ")}</strong> may not find your skills automatically, because UASM is set to use the global directory for them. Most agents only look in their own folder. Connect them, and their own folder leads to the global directory.</span>
+          <button className="primary" onClick={() => openGlobalSwitch(agentsOnGlobalDirectory)} disabled={Boolean(busy)}>Connect them</button>
           <button className="secondary" onClick={useOwnFolders} disabled={Boolean(busy)}>Use their own folders</button>
+        </div>
+      )}
+      {agentsOnGlobalDirectory.length === 0 && unconnectedAgents.length > 0 && (
+        <div className="global-directory-notice calm">
+          <span><strong>Keep every skill in one place.</strong> Connect {unconnectedAgents.map((agent) => agent.name).join(", ")} to the global directory: their skills move into your library, duplicates are merged, and new skills reach them automatically.</span>
+          <button className="primary" onClick={() => openGlobalSwitch(unconnectedAgents)} disabled={Boolean(busy)}>Connect to global directory</button>
         </div>
       )}
       <div className="metrics">
@@ -49,7 +58,7 @@ export function DashboardView({ app, state }: ViewProps) {
             {detectedAgents.map((agent) => (
               <div className="agent-row" key={agent.id}>
                 <span className="status-dot on" />
-                <span><strong>{agent.name}</strong><small>{agent.skillCount} {agent.skillCount === 1 ? "skill" : "skills"} · {agent.usesGlobalDirectory ? "global directory" : "own directory"}</small></span>
+                <span><strong>{agent.name}</strong><small>{agent.skillCount} {agent.skillCount === 1 ? "skill" : "skills"} · {agent.connected ? "global directory, connected" : agent.usesGlobalDirectory ? "global directory" : "own directory"}</small></span>
               </div>
             ))}
           </div>

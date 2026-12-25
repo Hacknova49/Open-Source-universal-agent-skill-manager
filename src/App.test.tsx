@@ -20,14 +20,14 @@ const claude: Agent = {
   id: "claude", name: "Claude Code", custom: false, detected: true, detectedBy: "claude.exe",
   leftoverConfig: false, presence: null, configPath: null, skillPath: "C:\\home\\.claude\\skills",
   manualPath: null, nativePath: "C:\\home\\.claude\\skills", usesGlobalDirectory: false, skillCount: 0,
-  supportsNativeSkills: true,
+  supportsNativeSkills: true, connected: false, connectionProblem: null, linkStyle: null, copiedSkills: 0,
 };
 const skill = (id: string): Skill => ({
   id, name: `Skill ${id}`, description: "", category: "Design", path: `C:\\library\\${id}`, source: "Local",
   version: null, author: null, compatibility: [], dependencies: [],
 });
 const ready: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0,
+  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [claude], skills: [skill("a")],
 };
 const mcp = (credentialVariable: string | null, remote = false): McpConfiguration => ({
@@ -115,6 +115,59 @@ describe("getting skills to agents", () => {
     fireEvent.click(await screen.findByText("Use their own folders"));
     await waitFor(() => expect(screen.queryByText("Use their own folders")).toBeNull());
     expect(calls("set_agent_skill_directory")).toEqual([{ agentId: "claude", path: claude.nativePath }]);
+  });
+});
+
+describe("the global directory", () => {
+  it("connects every agent after a new user only chooses the folder", async () => {
+    answers.get_app_state = { ...ready, initialized: false, storagePath: null };
+    answers.set_storage_directory = () => {
+      answers.get_app_state = ready;
+      return ready;
+    };
+    answers.set_auto_connect = { connected: ["Claude Code"], added: 2, replaced: 0, unchanged: 0, freedBytes: 0, backupPath: null, backupBytes: 0, warnings: [] };
+    render(<App />);
+    fireEvent.click(await screen.findByText("Choose library folder"));
+    expect(await screen.findByText(/Connected Claude Code. 2 skills moved/)).toBeTruthy();
+    expect(calls("set_storage_directory")).toEqual([{ path: "C:\\picked" }]);
+    expect(calls("set_auto_connect")).toEqual([{ enabled: true }]);
+  });
+
+  const connected: Agent = { ...claude, connected: true, usesGlobalDirectory: true, linkStyle: "mirror", skillPath: "C:\\library\\Agents\\claude" };
+
+  it("shows what connecting an agent does, then connects it", async () => {
+    answers.preview_global_switch = {
+      librarySkills: 1, duplicateBytes: 0,
+      agents: [{
+        agentId: "claude", agentName: "Claude Code", ownPath: claude.nativePath, viewPath: connected.skillPath,
+        skills: [{ folder: "pdf", name: "pdf", action: "replace", bytes: 10 }], otherEntries: 0, bytes: 10, blocked: null,
+      }],
+    };
+    answers.connect_agents_to_global = () => {
+      answers.get_app_state = { ...ready, agents: [connected] };
+      return { connected: ["Claude Code"], added: 0, replaced: 1, unchanged: 0, freedBytes: 0, backupPath: null, backupBytes: 0, warnings: [] };
+    };
+    render(<App />);
+    fireEvent.click(await screen.findByText("Connect to global directory"));
+    expect(await screen.findByText(/1 replace the library copy/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Connect 1 agent"));
+    expect(await screen.findByText(/Connected Claude Code/)).toBeTruthy();
+    expect(calls("connect_agents_to_global")).toEqual([
+      { agentIds: ["claude"], importSkills: true, shareAll: true, keepBackup: true },
+    ]);
+    await waitFor(() => expect(screen.queryByText("Connect to global directory")).toBeNull());
+  });
+
+  it("turns a skill off for one connected agent", async () => {
+    const entry = { skillId: "a", skillName: "Skill a", agentId: "claude", agentName: "Claude Code", status: "enabled", managed: false, connected: true, detail: "" };
+    answers.get_app_state = { ...ready, agents: [connected] };
+    answers.get_capability_matrix = [entry];
+    answers.set_global_skill_enabled = [{ ...entry, status: "available" }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Capabilities"));
+    fireEvent.click(await screen.findByText("Turn off"));
+    expect(await screen.findByText("Turn on")).toBeTruthy();
+    expect(calls("set_global_skill_enabled")).toEqual([{ agentId: "claude", skillId: "a", enabled: false }]);
   });
 });
 

@@ -127,7 +127,19 @@ pub(crate) fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
             let managed = installations
                 .iter()
                 .any(|(skill_id, agent_id, _)| *skill_id == skill.id && *agent_id == agent.id);
-            let status = if global {
+            let linked = agent.connected
+                && agent.skill_path.as_ref().is_some_and(|view| {
+                    let source = Path::new(&skill.path);
+                    let entry = Path::new(view).join(source.file_name().unwrap_or_default());
+                    // A hard-linked folder, or a link to the library skill.
+                    is_directory_link_to(&entry, source)
+                        || (!is_link(&entry) && entry.join("SKILL.md").is_file())
+                });
+            let status = if linked {
+                "enabled"
+            } else if agent.connected {
+                "available"
+            } else if global {
                 "global"
             } else if managed && installed {
                 "enabled"
@@ -145,7 +157,15 @@ pub(crate) fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
                 agent_name: agent.name.clone(),
                 status: status.into(),
                 managed,
-                detail: if global {
+                connected: agent.connected,
+                detail: if linked {
+                    format!(
+                        "Linked from the global directory. {} finds it in its own skill folder; nothing is copied.",
+                        agent.name
+                    )
+                } else if agent.connected {
+                    format!("Turned off for {}. The skill stays in the global directory.", agent.name)
+                } else if global {
                     "This agent is set to the global skill directory. Most agents do not look there on their own; use the agent's own folder so it finds skills automatically.".into()
                 } else if managed && !installed {
                     "UASM integration is recorded, but its destination is missing or broken; synchronize again to repair it.".into()
@@ -253,6 +273,12 @@ pub(crate) fn sync_skill(
             .iter()
             .find(|a| a.id == agent_id)
             .ok_or_else(|| format!("Unknown agent: {agent_id}"))?;
+        if agent.connected {
+            return Err(format!(
+                "{} is connected to the global directory and receives skills automatically",
+                agent.name
+            ));
+        }
         if agent.uses_global_directory {
             return Err(format!(
                 "{} is set to the global skill directory; switch it to its own folder in Coding Agents to synchronize skills to it",
@@ -664,5 +690,9 @@ pub(crate) fn remove_skill<R: tauri::Runtime>(
             tombstone.display()
         )
     })?;
+    // Connected agents lose their link to the removed skill.
+    if let Err(error) = reconcile_locked(SETTLE) {
+        eprintln!("{error}");
+    }
     Ok(scan_central_skills(&skill_storage)?)
 }

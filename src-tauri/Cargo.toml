@@ -1,6 +1,6 @@
 [package]
 name = "uasm"
-version = "0.1.0"
+version = "0.2.0"
 description = "Universal Agent Skill Manager"
 authors = ["UASM"]
 edition = "2024"
@@ -42,3 +42,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target."cfg(windows)".dependencies]
+junction = "2"

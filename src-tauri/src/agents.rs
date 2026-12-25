@@ -275,7 +275,26 @@ pub(crate) fn is_present(presence: Option<&str>, found: bool) -> bool {
 
 pub(crate) fn detect_agents() -> Result<Vec<Agent>, String> {
     let conn = db()?;
-    let library = storage_path()?.map(|storage| skills_root(&storage));
+    let storage = storage_path()?;
+    let library = storage.as_deref().map(skills_root);
+    let links = global_links(&conn)?;
+    let copied = copied_skill_counts(&conn)?;
+    // A connected agent uses its folder inside the library, whatever was chosen before.
+    let connection = |id: &str| {
+        let link = links.iter().find(|link| link.agent_id == id)?;
+        let view = agent_view(storage.as_deref()?, id);
+        let problem = (!is_directory_link_to(&link.own_path, &view)).then(|| {
+            format!(
+                "{} is no longer linked to the global directory. Synchronize to repair it.",
+                link.own_path.display()
+            )
+        });
+        Some((
+            view.to_string_lossy().to_string(),
+            problem,
+            link.style.clone(),
+        ))
+    };
     let global_by_default = conn
         .query_row(
             "SELECT 1 FROM settings WHERE key=?1",
@@ -304,16 +323,25 @@ pub(crate) fn detect_agents() -> Result<Vec<Agent>, String> {
     for definition in agent_definitions() {
         let id = definition.id.to_string();
         let native_path = definition.skills.to_string_lossy().to_string();
-        let directory = resolve_agent_directory(
+        let mut directory = resolve_agent_directory(
             manual.get(&id).map(String::as_str),
             global_by_default,
             library.as_deref(),
             &native_path,
         );
+        let connection = connection(&id);
+        if let Some((view, _, _)) = &connection {
+            directory = AgentDirectory {
+                path: view.clone(),
+                manual: None,
+                global: true,
+            };
+        }
         let skill_count = scan_directory(Path::new(&directory.path)).len();
         let detected_by = locations.find(&definition);
         let presence = presence.get(&id).cloned();
         let detected = is_present(presence.as_deref(), detected_by.is_some());
+        let copied_skills = copied.get(&id).copied().unwrap_or(0);
         result.push(Agent {
             id,
             name: definition.name.into(),
@@ -327,6 +355,10 @@ pub(crate) fn detect_agents() -> Result<Vec<Agent>, String> {
             manual_path: directory.manual,
             native_path: Some(native_path),
             uses_global_directory: directory.global,
+            connected: connection.is_some(),
+            link_style: connection.as_ref().map(|(_, _, style)| style.clone()),
+            copied_skills,
+            connection_problem: connection.and_then(|(_, problem, _)| problem),
             skill_count,
             supports_native_skills: true,
         });
@@ -347,14 +379,23 @@ pub(crate) fn detect_agents() -> Result<Vec<Agent>, String> {
         .map_err(|error| error.to_string())?;
     for (id, name, registered_path) in custom_rows {
         let registered_path = plain_path(&registered_path);
-        let directory = resolve_agent_directory(
+        let mut directory = resolve_agent_directory(
             manual.get(&id).map(String::as_str),
             false,
             library.as_deref(),
             &registered_path,
         );
+        let connection = connection(&id);
+        if let Some((view, _, _)) = &connection {
+            directory = AgentDirectory {
+                path: view.clone(),
+                manual: None,
+                global: true,
+            };
+        }
         let path = PathBuf::from(&directory.path);
         let detected = path.is_dir();
+        let copied_skills = copied.get(&id).copied().unwrap_or(0);
         result.push(Agent {
             id,
             name,
@@ -368,6 +409,10 @@ pub(crate) fn detect_agents() -> Result<Vec<Agent>, String> {
             skill_path: Some(directory.path),
             native_path: None,
             uses_global_directory: directory.global,
+            connected: connection.is_some(),
+            link_style: connection.as_ref().map(|(_, _, style)| style.clone()),
+            copied_skills,
+            connection_problem: connection.and_then(|(_, problem, _)| problem),
             skill_count: if detected {
                 scan_directory(&path).len()
             } else {
@@ -386,6 +431,15 @@ pub(crate) fn set_agent_skill_directory(
     path: Option<String>,
 ) -> Result<Vec<Agent>, String> {
     let _guard = lock_library();
+    if global_links(&db()?)?
+        .iter()
+        .any(|link| link.agent_id == agent_id)
+    {
+        return Err(
+            "This agent is connected to the global directory; disconnect it before choosing another skill directory"
+                .into(),
+        );
+    }
     release_missing_integrations(Some(&agent_id))?;
     let active_integrations: i64 = db()?
         .query_row(
@@ -414,6 +468,8 @@ pub(crate) fn set_agent_skill_directory(
             if is_global { String::new() } else { path }
         }
     };
+    // An explicit choice of another folder is respected by automatic connection.
+    skip_auto_connect(&db()?, &agent_id, !saved.is_empty())?;
     db()?
         .execute(
             "INSERT INTO agent_paths(agent_id, path) VALUES (?1, ?2)
@@ -497,6 +553,12 @@ pub(crate) fn set_agent_presence(
 pub(crate) fn remove_custom_agent(agent_id: String) -> Result<Vec<Agent>, String> {
     release_missing_integrations(Some(&agent_id))?;
     let mut conn = db()?;
+    if global_links(&conn)?
+        .iter()
+        .any(|link| link.agent_id == agent_id)
+    {
+        return Err("Disconnect this agent from the global directory before removing it".into());
+    }
     let transaction = conn.transaction().map_err(|error| error.to_string())?;
     let integrations: i64 = transaction
         .query_row(
