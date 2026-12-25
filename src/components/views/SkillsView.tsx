@@ -5,6 +5,7 @@ export function SkillsView({ app }: ViewProps) {
     activeCategory,
     categories,
     editSkillCategory,
+    editSkillTags,
     exportSkills,
     inspectSkill,
     openLauncher,
@@ -27,7 +28,7 @@ export function SkillsView({ app }: ViewProps) {
   return (
     <>
       <div className="toolbar">
-        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search skills..." />
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search skills, or #tag..." />
         <select value={activeCategory} onChange={(event) => setCategory(event.target.value)}>
           {categories.map((value) => <option key={value}>{value}</option>)}
         </select>
@@ -56,6 +57,7 @@ export function SkillsView({ app }: ViewProps) {
               </div>
               <h3>{skill.name}</h3>
               <p>{skill.description}</p>
+              {skill.tags.length > 0 && <div className="skill-tags">{skill.tags.map((tag) => <button key={tag} className="tag" title={`Show skills tagged ${tag}`} onClick={() => setSearch(`#${tag}`)}>#{tag}</button>)}</div>}
               <div className="card-actions">
                 <button className="secondary" onClick={() => inspectSkill(skill)}>Inspect</button>
                 <button className="secondary" onClick={() => openSync(skill)}>Sync</button>
@@ -65,6 +67,7 @@ export function SkillsView({ app }: ViewProps) {
                 <button className="text-button" onClick={() => setMetadataSkill(skill)}>Details</button>
                 <button className="text-button" onClick={() => exportSkills([skill])}>Export</button>
                 <button className="text-button" onClick={() => editSkillCategory(skill)}>Category</button>
+                <button className="text-button" onClick={() => editSkillTags(skill)}>Tags</button>
                 <button className="text-button danger" onClick={() => removeSkill(skill)}>Remove</button>
               </div>
             </article>

@@ -1,7 +1,7 @@
 import type { ViewProps } from "../../hooks/useUasm";
 
 export function StagedSkillsDialog({ app }: ViewProps) {
-  const { installStagedSkill, setStagedSkills, stagedSkills } = app;
+  const { installStagedSkill, readSkill, setStagedSkills, stagedSkills } = app;
   if (stagedSkills.length === 0) return null;
 
   return (
@@ -18,6 +18,7 @@ export function StagedSkillsDialog({ app }: ViewProps) {
                 <ul>{item.securityReport.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><strong>{finding.category}:</strong> {finding.description} <small>({finding.file})</small></li>)}</ul>
               )}
               <button className="primary" onClick={() => installStagedSkill(item)}>Install reviewed skill</button>
+              <button className="text-button directory-option" aria-label={`Read SKILL.md of ${item.skill.name}`} onClick={() => readSkill(item.skill)}>Read SKILL.md</button>
             </article>
           ))}
         </div>

@@ -1,7 +1,7 @@
 import type { ViewProps } from "../../hooks/useUasm";
 
 export function MetadataDialog({ app }: ViewProps) {
-  const { metadataSkill, securityReports, setMetadataSkill } = app;
+  const { busy, metadataSkill, readSkill, securityReports, setMetadataSkill } = app;
   if (!metadataSkill) return null;
 
   return (
@@ -22,6 +22,7 @@ export function MetadataDialog({ app }: ViewProps) {
           })()}</dd></div>
           <div className="metadata-path"><dt>Central path</dt><dd>{metadataSkill.path}</dd></div>
         </dl>
+        <div className="dialog-actions updates-actions"><button className="secondary" disabled={Boolean(busy)} onClick={() => readSkill(metadataSkill)}>Read SKILL.md</button></div>
       </section>
     </div>
   );

@@ -1,20 +1,31 @@
+mod activity;
 mod agents;
 mod archive;
+mod cli;
 mod credentials;
+mod editor;
+mod git_backup;
 mod global;
+mod health;
 mod integrations;
 mod launcher;
 mod library;
+mod marketplace;
 mod mcp;
 mod models;
+mod presets;
+mod projects;
 mod security;
 mod shortcuts;
 mod skills;
 mod sources;
+mod startup;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod updates;
 
+use activity::{record_activity, skill_tags};
 use agents::*;
 use archive::*;
 use credentials::*;
@@ -34,6 +45,7 @@ use security::*;
 use serde::{Deserialize, Serialize};
 use shortcuts::*;
 use skills::*;
+use startup::*;
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -50,7 +62,10 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use updates::{note_staged_origin, save_origin, skill_origins, staged_origin};
 use zip::ZipArchive;
+
+pub use cli::run_cli;
 
 fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -69,10 +84,14 @@ pub fn run() {
     if let Some(code) = run_credential_launcher(&arguments) {
         std::process::exit(code);
     }
+    let hidden = starts_hidden(&arguments);
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_main(app)
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            if !starts_hidden(&arguments) {
+                show_main(app)
+            }
         }))
+        .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN).build())
         .on_window_event(|window, event| {
             // Keep global shortcuts alive; Quit is in the tray menu.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -90,7 +109,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
+        .setup(move |app| {
             let show = MenuItem::with_id(app, "show", "Open UASM", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let mut tray = TrayIconBuilder::with_id("main")
@@ -104,12 +123,17 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            // The window is created hidden, so it does not flash at sign-in.
+            if !hidden {
+                show_main(app.handle());
+            }
             prune_staging(None);
             // Without the watcher the library still works; it just does not refresh itself.
             if let Err(error) = update_storage_watcher(app.handle()) {
                 eprintln!("{error}");
             }
             start_global_sync(app.handle().clone());
+            git_backup::start_git_backup(app.handle().clone());
             let settings = shortcut_settings(app.handle()).map_err(std::io::Error::other)?;
             let manager = app.global_shortcut();
             if let Err(error) = manager.register(settings.launcher_accelerator.as_str()) {
@@ -182,7 +206,48 @@ pub fn run() {
             global::set_global_skill_enabled,
             global::set_global_link_style,
             global::sync_global_directory,
-            global::set_auto_connect
+            global::set_auto_connect,
+            marketplace::search_marketplace,
+            marketplace::preview_marketplace_skill,
+            presets::get_presets,
+            presets::save_preset,
+            presets::delete_preset,
+            presets::apply_preset,
+            updates::check_skill_updates,
+            updates::apply_skill_update,
+            updates::read_skill_document,
+            startup::get_start_at_login,
+            startup::set_start_at_login,
+            activity::get_activity,
+            activity::set_skill_tags,
+            health::get_skill_health,
+            editor::open_skill_document,
+            editor::save_skill_document,
+            editor::create_skill,
+            cli::get_cli_status,
+            cli::install_cli_skill,
+            projects::get_projects,
+            projects::add_project,
+            projects::forget_project,
+            projects::get_project,
+            projects::add_skills_to_project,
+            projects::review_project_skill,
+            projects::update_project_skill,
+            projects::save_project_skill_to_library,
+            projects::remove_project_skill,
+            projects::write_team_manifest,
+            projects::install_team_skills,
+            git_backup::get_git_backup_status,
+            git_backup::connect_git_backup,
+            git_backup::disconnect_git_backup,
+            git_backup::sync_git_backup,
+            git_backup::set_git_backup_automatic,
+            git_backup::resolve_git_backup_conflict,
+            git_backup::approve_git_backup_skill,
+            git_backup::get_git_backup_history,
+            git_backup::get_git_backup_version,
+            git_backup::restore_git_backup_skill,
+            git_backup::restore_git_backup_library
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

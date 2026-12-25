@@ -176,6 +176,12 @@ pub(crate) fn move_storage_directory(
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
+                    "UPDATE OR REPLACE skill_origins SET skill_id=?1 WHERE skill_id=?2",
+                    params![skill.id, old_skill_id],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
                     "UPDATE OR REPLACE security_reports SET skill_id=?1 WHERE skill_id=?2",
                     params![skill.id, old_skill_id],
                 )

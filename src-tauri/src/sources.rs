@@ -334,26 +334,40 @@ pub(crate) async fn preview_github_source(
 pub(crate) fn preview_github_source_blocking(
     repository_url: String,
 ) -> Result<Vec<StagedSkill>, String> {
-    let (owner, repository) = github_repo_parts(&repository_url)?;
-    let token = get_github_token()?;
-    let tree = github_tree_segments(&repository_url)?;
-    let download = |reference: &[String]| {
-        let mut url = format!("https://api.github.com/repos/{owner}/{repository}/zipball");
-        for segment in reference {
-            url.push('/');
-            url.push_str(segment);
-        }
-        download_https_archive(
-            &url,
-            50 * 1024 * 1024,
-            "Universal-Agent-Skill-Manager/0.1",
-            token.as_deref(),
-        )
-    };
+    preview_repository(&repository_url, None)
+}
+
+/// Downloads a repository at a branch, tag or commit; an empty reference is its default
+/// branch.
+pub(crate) fn download_github_archive(
+    owner: &str,
+    repository: &str,
+    reference: &[String],
+) -> Result<Vec<u8>, String> {
+    let mut url = format!("https://api.github.com/repos/{owner}/{repository}/zipball");
+    for segment in reference {
+        url.push('/');
+        url.push_str(segment);
+    }
+    download_https_archive(
+        &url,
+        50 * 1024 * 1024,
+        "Universal-Agent-Skill-Manager/0.1",
+        get_github_token()?.as_deref(),
+    )
+}
+
+/// Stages the skills of a GitHub link, or only the skill named `only`.
+pub(crate) fn preview_repository(
+    repository_url: &str,
+    only: Option<&str>,
+) -> Result<Vec<StagedSkill>, String> {
+    let (owner, repository) = github_repo_parts(repository_url)?;
+    let tree = github_tree_segments(repository_url)?;
     // Branch names can contain slashes, so extend the branch until GitHub finds it.
     let mut branch_length = tree.len().min(1);
     let bytes = loop {
-        match download(&tree[..branch_length]) {
+        match download_github_archive(&owner, &repository, &tree[..branch_length]) {
             Err(error) if error.contains("status 404") && branch_length < tree.len() => {
                 branch_length += 1;
             }
@@ -361,7 +375,15 @@ pub(crate) fn preview_github_source_blocking(
         }
     };
     let folder = decode_repository_folder(&tree[branch_length..])?;
-    stage_archive_bytes(&bytes, &repository, Some(&folder))
+    let staged = stage_matching_skills(&bytes, &repository, Some(&folder), only)?;
+    let origin = updates::Origin {
+        owner,
+        repository,
+        reference: tree[..branch_length].join("/"),
+        folder: String::new(),
+    };
+    note_staged_origin(&staged, &origin)?;
+    Ok(staged)
 }
 
 #[tauri::command]

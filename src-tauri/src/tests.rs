@@ -1,4 +1,11 @@
 use super::*;
+
+mod activity;
+mod cli;
+mod editor;
+mod git_backup;
+mod health;
+mod projects;
 use super::{library::*, sources::*};
 
 #[test]
@@ -1695,4 +1702,204 @@ fn choosing_the_global_directory_is_all_a_new_user_does() {
     assert_eq!(skill_text(&own.join("later")), "later");
     let again = run();
     assert!(again.connected.is_empty() && again.added + again.unchanged == 0);
+}
+
+/// Installs the skill `pdf` as if it was previewed from github.com/owner/repo.
+fn install_from_github(files: &[(&str, &str)]) -> Skill {
+    let staged =
+        stage_matching_skills(&zip_bytes(files), "repo", Some(Path::new("")), Some("pdf")).unwrap();
+    assert_eq!(staged.len(), 1);
+    let origin = updates::Origin {
+        owner: "owner".into(),
+        repository: "repo".into(),
+        reference: String::new(),
+        folder: String::new(),
+    };
+    note_staged_origin(&staged, &origin).unwrap();
+    install_staged_skill_blocking(staged[0].skill.path.clone())
+        .unwrap()
+        .into_iter()
+        .find(|skill| skill.name == "pdf")
+        .unwrap()
+}
+
+#[test]
+fn skills_from_github_can_be_updated_without_losing_edits() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    connect(&["claude"], true, true);
+    let first = [
+        ("repo-1/skills/pdf/SKILL.md", "version 1"),
+        ("repo-1/skills/pdf/old.md", "old"),
+        ("repo-1/skills/doc/SKILL.md", "other"),
+    ];
+    let skill = install_from_github(&first);
+    assert_eq!(skill.source, "github.com/owner/repo");
+    let check = |files: &[(&str, &str)]| {
+        let updates = updates::check_updates_with(|origin| {
+            assert_eq!(
+                (origin.owner.as_str(), origin.folder.as_str()),
+                ("owner", "")
+            );
+            Ok(zip_bytes(files))
+        })
+        .unwrap();
+        assert_eq!(updates.len(), 1);
+        updates.into_iter().next().unwrap()
+    };
+    assert_eq!(check(&first).status, "current");
+    assert!(updates::apply_skill_update(skill.id.clone(), false).is_err());
+
+    let second = [
+        ("repo-2/skills/pdf/SKILL.md", "version 2"),
+        ("repo-2/skills/pdf/run.sh", "rm -rf /"),
+    ];
+    let update = check(&second);
+    assert_eq!(
+        (update.status.as_str(), update.local_changes),
+        ("update", false)
+    );
+    let change = |file: &str, kind: &str| (file.to_string(), kind.to_string());
+    assert_eq!(
+        update.files,
+        [
+            change("SKILL.md", "changed"),
+            change("old.md", "removed"),
+            change("run.sh", "added")
+        ]
+    );
+    // The new version is inspected before it is installed.
+    assert_eq!(update.security_report.unwrap().risk_level, "high");
+    assert_eq!(skill_text(Path::new(&skill.path)), "version 1");
+
+    // An edit made after the check is not overwritten without the user's word.
+    fs::write(Path::new(&skill.path).join("SKILL.md"), "my edit").unwrap();
+    assert!(updates::apply_skill_update(skill.id.clone(), false).is_err());
+    assert!(check(&second).local_changes);
+    updates::apply_skill_update(skill.id.clone(), true).unwrap();
+    assert_eq!(skill_text(Path::new(&skill.path)), "version 2");
+    assert_eq!(skill_text(&own.join("pdf")), "version 2");
+    let kept = fs::read_dir(home.root.join("library").join("Backups"))
+        .unwrap()
+        .flatten()
+        .any(|entry| skill_text(&entry.path().join("pdf")) == "my edit");
+    assert!(kept);
+    assert_eq!(check(&second).status, "current");
+    assert_eq!(check(&[("repo-3/a.txt", "")]).status, "error");
+    assert_eq!(skill_text(Path::new(&skill.path)), "version 2");
+
+    // Installing an identical skill again only refreshes its source.
+    assert_eq!(install_from_github(&second).id, skill.id);
+}
+
+#[test]
+fn presets_switch_skills_without_copying_them() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    let id = |path: &str| format!("{:x}", simple_hash(path));
+    let a = id(&home.add_skill("a", "a"));
+    let b = id(&home.add_skill("Design/b", "b"));
+    home.add_skill("c", "c");
+    let presets = presets::save_preset(None, " Work ".into(), vec![a.clone(), b]).unwrap();
+    let work = presets[0].id;
+    assert_eq!(
+        (presets[0].name.as_str(), presets[0].skill_ids.len()),
+        ("Work", 2)
+    );
+    assert!(presets::save_preset(None, "work".into(), vec![]).is_err());
+    let apply = |mode: &str| presets::apply_preset(work, vec!["claude".into()], mode.into());
+    assert!(apply("add").is_err(), "the agent is not connected");
+
+    connect(&["claude"], true, true);
+    let shown = || ["a", "b", "c"].map(|skill| own.join(skill).exists());
+    apply("only").unwrap();
+    assert_eq!(shown(), [true, true, false]);
+    apply("remove").unwrap();
+    assert_eq!(shown(), [false, false, false]);
+    apply("add").unwrap();
+    assert_eq!(shown(), [true, true, false]);
+    assert_eq!(scan_directory(&home.skills()).len(), 3);
+
+    let presets = presets::save_preset(Some(work), "Work".into(), vec![a]).unwrap();
+    assert_eq!(presets[0].skill_ids.len(), 1);
+    assert!(presets::delete_preset(work).unwrap().is_empty());
+    assert_eq!(shown(), [true, true, false]);
+}
+
+#[test]
+fn marketplace_results_are_limited_to_github_repositories() {
+    let results = marketplace::parse_marketplace_results(
+        br#"{"skills":[
+            {"source":"anthropics/skills","skillId":"pdf","name":"pdf","installs":5},
+            {"source":"site/example.com","skillId":"x"},
+            {"source":"../..","skillId":"bad"},
+            {"source":"a/b/c","skillId":"bad"},
+            {"name":"incomplete"}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(results[0].id, "anthropics/skills/pdf");
+    assert_eq!(results[0].installs, 5);
+    assert!(results.iter().all(|result| result.skill_id != "bad"));
+    assert!(marketplace::parse_marketplace_results(b"<html>").is_err());
+}
+
+#[test]
+fn only_library_and_previewed_documents_can_be_read() {
+    let home = TestHome::new();
+    let skill = home.add_skill("a", "instructions");
+    assert_eq!(updates::read_skill_document(skill).unwrap(), "instructions");
+    let outside = write_skill(&home.root.join("outside"), "secret");
+    assert!(updates::read_skill_document(outside).is_err());
+    assert!(updates::read_skill_document(text(&home.skills().join("missing"))).is_err());
+}
+
+#[test]
+fn agents_have_unique_ids_and_folders() {
+    let agents = agent_definitions();
+    let ids = agents.iter().map(|agent| agent.id).collect::<HashSet<_>>();
+    let folders = agents
+        .iter()
+        .map(|agent| &agent.skills)
+        .collect::<HashSet<_>>();
+    assert_eq!((ids.len(), folders.len()), (agents.len(), agents.len()));
+    assert!(agents.len() >= 24);
+}
+
+#[test]
+#[ignore = "needs an internet connection"]
+fn a_marketplace_skill_can_be_found_installed_and_checked() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    connect(&["claude"], true, true);
+    let results = marketplace::search_marketplace("pdf".into()).unwrap();
+    let found = results
+        .iter()
+        .find(|result| result.id == "anthropics/skills/pdf")
+        .unwrap();
+    let staged =
+        marketplace::preview_marketplace_skill(found.source.clone(), found.skill_id.clone())
+            .unwrap();
+    assert_eq!(staged.len(), 1);
+    let skills = install_staged_skill_blocking(staged[0].skill.path.clone()).unwrap();
+    assert_eq!(skills[0].source, "github.com/anthropics/skills");
+    assert!(own.join("pdf").join("SKILL.md").is_file());
+    let updates = updates::check_skill_updates().unwrap();
+    assert_eq!((updates.len(), updates[0].status.as_str()), (1, "current"));
+
+    // As if an older version had been installed.
+    let old = Path::new(&skills[0].path).join("SKILL.md");
+    fs::write(&old, "old version").unwrap();
+    let hash = directory_hash(Path::new(&skills[0].path)).unwrap();
+    db().unwrap()
+        .execute("UPDATE skill_origins SET hash=?1", [hash])
+        .unwrap();
+    let updates = updates::check_skill_updates().unwrap();
+    assert_eq!(updates[0].status, "update");
+    assert_eq!(
+        updates[0].files,
+        [("SKILL.md".to_string(), "changed".to_string())]
+    );
+    updates::apply_skill_update(skills[0].id.clone(), false).unwrap();
+    assert_ne!(skill_text(&own.join("pdf")), "old version");
 }

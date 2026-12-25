@@ -589,12 +589,8 @@ pub(crate) fn uninstall_skill(agent_id: String, skill_id: String) -> Result<Vec<
     detect_agents()
 }
 
-#[tauri::command(async)]
-pub(crate) fn remove_skill<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    skill_path: String,
-) -> Result<Vec<Skill>, String> {
-    let _guard = lock_library();
+/// Removes a library skill and what UASM knows about it. The caller holds the library lock.
+pub(crate) fn remove_skill_locked(skill_path: String) -> Result<Vec<Skill>, String> {
     let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
     let path = PathBuf::from(skill_path);
     let skill_storage = skills_root(&storage);
@@ -616,22 +612,6 @@ pub(crate) fn remove_skill<R: tauri::Runtime>(
         .map_err(|error| error.to_string())?;
     if active_integrations > 0 {
         return Err("Uninstall this skill from its agent integrations before removing it from central storage".to_string());
-    }
-    let previous_shortcut: Option<String> = conn
-        .query_row(
-            "SELECT accelerator FROM shortcut_bindings WHERE skill_id=?1",
-            [&skill_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let manager = app.global_shortcut();
-    if let Some(accelerator) = &previous_shortcut {
-        if manager.is_registered(accelerator.as_str()) {
-            manager
-                .unregister(accelerator.as_str())
-                .map_err(|error| format!("Could not unregister the skill shortcut: {error}"))?;
-        }
     }
     let parent = path
         .parent()
@@ -658,6 +638,15 @@ pub(crate) fn remove_skill<R: tauri::Runtime>(
             )
             .map_err(|error| error.to_string())?;
         transaction
+            .execute("DELETE FROM skill_origins WHERE skill_id=?1", [&skill_id])
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "DELETE FROM skill_tags WHERE skill_folder=?1",
+                [folder_key(&path)],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
             .execute(
                 "DELETE FROM security_reports WHERE skill_id=?1",
                 [&skill_id],
@@ -673,9 +662,6 @@ pub(crate) fn remove_skill<R: tauri::Runtime>(
     })();
     if let Err(error) = result {
         let rollback = fs::rename(&tombstone, &path);
-        if let Some(accelerator) = previous_shortcut {
-            let _ = manager.register(accelerator.as_str());
-        }
         return Err(format!(
             "Could not remove the skill from UASM: {error}{}",
             rollback
@@ -690,9 +676,34 @@ pub(crate) fn remove_skill<R: tauri::Runtime>(
             tombstone.display()
         )
     })?;
+    let removed = path.file_name().unwrap_or_default().to_string_lossy();
+    record_activity("remove", &format!("Removed {removed} from the library"));
     // Connected agents lose their link to the removed skill.
     if let Err(error) = reconcile_locked(SETTLE) {
         eprintln!("{error}");
     }
     Ok(scan_central_skills(&skill_storage)?)
+}
+
+#[tauri::command(async)]
+pub(crate) fn remove_skill<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    skill_path: String,
+) -> Result<Vec<Skill>, String> {
+    let _guard = lock_library();
+    let skill_id = format!("{:x}", simple_hash(&skill_path));
+    let shortcut: Option<String> = db()?
+        .query_row(
+            "SELECT accelerator FROM shortcut_bindings WHERE skill_id=?1",
+            [&skill_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let skills = remove_skill_locked(skill_path)?;
+    // The shortcut of a removed skill does nothing, so a failure here is harmless.
+    if let Some(accelerator) = shortcut {
+        let _ = app.global_shortcut().unregister(accelerator.as_str());
+    }
+    Ok(skills)
 }

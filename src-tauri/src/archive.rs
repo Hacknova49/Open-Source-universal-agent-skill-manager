@@ -281,7 +281,8 @@ pub(crate) fn extract_zip_archive(
 /// Deletes staged previews, except `keep`. Only one preview is reviewed at a time.
 pub(crate) fn prune_staging(keep: Option<&Path>) {
     let Ok(entries) = app_dir().and_then(|directory| {
-        fs::read_dir(directory.join("source-staging")).map_err(|error| error.to_string())
+        fs::read_dir(directory.join(cli::staging_name("source-staging")))
+            .map_err(|error| error.to_string())
     }) else {
         return;
     };
@@ -301,7 +302,9 @@ pub(crate) fn with_staging_folder(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_nanos();
-    let folder = app_dir()?.join("source-staging").join(nonce.to_string());
+    let folder = app_dir()?
+        .join(cli::staging_name("source-staging"))
+        .join(nonce.to_string());
     fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     match stage(&folder) {
         Ok(skills) => {
@@ -325,6 +328,17 @@ pub(crate) fn stage_archive_bytes(
     name: &str,
     repository_folder: Option<&Path>,
 ) -> Result<Vec<StagedSkill>, String> {
+    stage_matching_skills(bytes, name, repository_folder, None)
+}
+
+/// Like `stage_archive_bytes`, but `only` limits the preview to the skill with this folder
+/// name or declared name, so the other skills are not inspected.
+pub(crate) fn stage_matching_skills(
+    bytes: &[u8],
+    name: &str,
+    repository_folder: Option<&Path>,
+    only: Option<&str>,
+) -> Result<Vec<StagedSkill>, String> {
     let name = match safe_destination_name(name) {
         name if name.is_empty() => "skill".to_string(),
         name => name,
@@ -340,12 +354,26 @@ pub(crate) fn stage_archive_bytes(
         let mut skills = Vec::new();
         for directory in find_skill_directories(&search_root)? {
             if let Some(skill) = read_skill_metadata(&directory) {
+                let wanted = only.is_none_or(|only| {
+                    skill.name.eq_ignore_ascii_case(only)
+                        || directory
+                            .file_name()
+                            .is_some_and(|folder| folder.eq_ignore_ascii_case(only))
+                });
+                if !wanted {
+                    continue;
+                }
                 let security_report = inspect_skill_path(&directory)?;
                 skills.push(StagedSkill {
                     skill,
                     security_report,
                 });
             }
+        }
+        if let (true, Some(only)) = (skills.is_empty(), only) {
+            return Err(format!(
+                "\"{only}\" was not found in the repository; it may have been renamed or removed"
+            ));
         }
         if skills.is_empty() {
             return Err("Archive does not contain any skill folders with SKILL.md".into());
@@ -446,7 +474,7 @@ pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<S
         storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
     let skill_storage = skills_root(&storage);
     let staging_root = app_dir()?
-        .join("source-staging")
+        .join(cli::staging_name("source-staging"))
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let source = PathBuf::from(staged_path)
@@ -458,8 +486,27 @@ pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<S
     }
     let skill = read_skill_metadata(&source)
         .ok_or_else(|| "Could not read staged skill metadata".to_string())?;
+    let origin = source
+        .strip_prefix(&staging_root)
+        .ok()
+        .and_then(|relative| staged_origin(&staging_root, relative));
+    let source_hash = directory_hash(&source)?;
+    if let Some(origin) = &origin {
+        // The same skill is already here: remember its source, so it can be updated.
+        let same = skill_storage.join(safe_destination_name(&skill.name));
+        if directory_hash(&same).is_ok_and(|hash| hash == source_hash) {
+            let id = format!("{:x}", simple_hash(&same.to_string_lossy()));
+            save_origin(&id, origin, &source_hash)?;
+            let _ = fs::remove_dir_all(&source);
+            return scan_central_skills(&skill_storage);
+        }
+    }
     let destination = new_skill_destination(&skill_storage, &skill.name)?;
     copy_directory(&source, &destination)?;
+    if let Some(origin) = &origin {
+        let id = format!("{:x}", simple_hash(&destination.to_string_lossy()));
+        save_origin(&id, origin, &source_hash)?;
+    }
     let report = inspect_skill_path(&destination)?;
     persist_security_report(&report)?;
     let _ = fs::remove_dir_all(&source);
@@ -467,5 +514,6 @@ pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<S
     if let Err(error) = reconcile_locked(SETTLE) {
         eprintln!("{error}");
     }
+    record_activity("install", &format!("Installed {}", skill.name));
     Ok(scan_central_skills(&skill_storage)?)
 }

@@ -215,6 +215,79 @@ pub(crate) fn agent_definitions() -> Vec<AgentDefinition> {
             skills: home.join(".config").join("goose").join("skills"),
             ..agent("goose", "Goose", ".config")
         },
+        AgentDefinition {
+            commands: &["opencode"],
+            apps: &["OpenCode/OpenCode.exe", "OpenCode.app"],
+            config: home.join(".config").join("opencode"),
+            skills: home.join(".config").join("opencode").join("skills"),
+            ..agent("opencode", "OpenCode", ".config/opencode")
+        },
+        AgentDefinition {
+            commands: &["antigravity", "agy"],
+            apps: &["Antigravity/Antigravity.exe", "Antigravity.app"],
+            config: home.join(".gemini").join("antigravity"),
+            skills: home.join(".gemini").join("config").join("skills"),
+            ..agent("antigravity", "Antigravity", ".gemini/antigravity")
+        },
+        AgentDefinition {
+            commands: &["qwen"],
+            ..agent("qwen", "Qwen Code", ".qwen")
+        },
+        AgentDefinition {
+            commands: &["kiro", "kiro-cli"],
+            apps: &["Kiro/Kiro.exe", "Kiro.app"],
+            ..agent("kiro", "Kiro", ".kiro")
+        },
+        AgentDefinition {
+            commands: &["trae"],
+            apps: &["Trae/Trae.exe", "Trae.app"],
+            ..agent("trae", "TRAE", ".trae")
+        },
+        AgentDefinition {
+            extensions: &["rooveterinaryinc.roo-cline"],
+            ..agent("roo", "Roo Code", ".roo")
+        },
+        AgentDefinition {
+            commands: &["kilocode"],
+            extensions: &["kilocode.kilo-code"],
+            ..agent("kilo", "Kilo Code", ".kilocode")
+        },
+        AgentDefinition {
+            commands: &["droid"],
+            ..agent("droid", "Factory Droid", ".factory")
+        },
+        AgentDefinition {
+            commands: &["openclaw"],
+            ..agent("openclaw", "OpenClaw", ".openclaw")
+        },
+        AgentDefinition {
+            commands: &["auggie"],
+            extensions: &["augment.vscode-augment"],
+            ..agent("augment", "Augment", ".augment")
+        },
+        AgentDefinition {
+            commands: &["junie"],
+            ..agent("junie", "Junie", ".junie")
+        },
+        AgentDefinition {
+            commands: &["codebuddy"],
+            ..agent("codebuddy", "CodeBuddy", ".codebuddy")
+        },
+        AgentDefinition {
+            commands: &["iflow"],
+            ..agent("iflow", "iFlow CLI", ".iflow")
+        },
+        AgentDefinition {
+            commands: &["grok"],
+            ..agent("grok", "Grok Build CLI", ".grok")
+        },
+        AgentDefinition {
+            commands: &["amp"],
+            extensions: &["sourcegraph.amp"],
+            config: home.join(".config").join("agents"),
+            skills: home.join(".config").join("agents").join("skills"),
+            ..agent("amp", "Amp", ".config/agents")
+        },
     ]
 }
 

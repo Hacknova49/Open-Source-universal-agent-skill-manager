@@ -33,6 +33,16 @@ export type Skill = {
   author: string | null;
   compatibility: string[];
   dependencies: string[];
+  /** Tags the user gave the skill in UASM. */
+  tags: string[];
+};
+
+export type Activity = {
+  id: number;
+  /** Seconds since 1970. */
+  happenedAt: number;
+  kind: string;
+  detail: string;
 };
 
 export type AppState = {
@@ -47,7 +57,7 @@ export type AppState = {
   skills: Skill[];
 };
 
-export type View = "dashboard" | "skills" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
+export type View = "dashboard" | "skills" | "presets" | "health" | "projects" | "backup" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
 
 export type SkillShortcut = {
   skillId: string;
@@ -182,6 +192,34 @@ export type ActiveAgent = {
   agentId: string | null;
   agentName: string | null;
   project: string | null;
+};
+
+export type MarketplaceSkill = {
+  id: string;
+  skillId: string;
+  name: string;
+  /** The GitHub repository, as owner/repository. */
+  source: string;
+  installs: number;
+};
+
+export type SkillUpdate = {
+  skillId: string;
+  skillName: string;
+  source: string;
+  status: "current" | "update" | "error";
+  detail: string;
+  /** The library copy was edited after it was installed. */
+  localChanges: boolean;
+  /** Files that differ, each with "added", "removed" or "changed". */
+  files: [string, string][];
+  securityReport: SecurityReport | null;
+};
+
+export type Preset = {
+  id: number;
+  name: string;
+  skillIds: string[];
 };
 
 export type RestoreResult = {

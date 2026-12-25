@@ -192,9 +192,9 @@ pub(crate) fn save_storage_path(path: &Path) -> Result<(), String> {
 
 /// Held by commands that change the library or its integrations. They run outside the
 /// main thread, so without it two of them could change the same files at once.
-pub(crate) fn lock_library() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn lock_library() -> cli::LibraryGuard {
     static LIBRARY: Mutex<()> = Mutex::new(());
-    LIBRARY.lock().unwrap_or_else(|error| error.into_inner())
+    cli::LibraryGuard::new(LIBRARY.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
 pub(crate) fn skills_root(storage: &Path) -> PathBuf {
@@ -308,6 +308,23 @@ pub(crate) fn db() -> Result<Connection, String> {
             installed_hash TEXT NOT NULL,
             PRIMARY KEY(skill_id, agent_id)
          );
+         CREATE TABLE IF NOT EXISTS skill_origins (
+            skill_id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            repository TEXT NOT NULL,
+            reference TEXT NOT NULL,
+            folder TEXT NOT NULL,
+            hash TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS presets (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS preset_skills (
+            preset_id INTEGER NOT NULL,
+            skill_folder TEXT NOT NULL,
+            PRIMARY KEY(preset_id, skill_folder)
+         );
          CREATE TABLE IF NOT EXISTS global_links (
             agent_id TEXT PRIMARY KEY,
             own_path TEXT NOT NULL,
@@ -328,6 +345,9 @@ pub(crate) fn db() -> Result<Connection, String> {
          );",
     )
     .map_err(|e| e.to_string())?;
+    for tables in [activity::TABLES, projects::TABLES, git_backup::TABLES] {
+        conn.execute_batch(tables).map_err(|e| e.to_string())?;
+    }
     // Databases from before this column existed.
     let has_shared: bool = conn
         .query_row(

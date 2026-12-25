@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "Universal Agent Skill Manager"
 authors = ["UASM"]
 edition = "2024"
+default-run = "uasm"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -33,6 +34,7 @@ keyring = { version = "4.2.0", features = ["windows-native-keyring-store"] }
 notify = "8"
 jsonc-parser = { version = "0.34.2", features = ["cst"] }
 percent-encoding = "2.3.2"
+tauri-plugin-autostart = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

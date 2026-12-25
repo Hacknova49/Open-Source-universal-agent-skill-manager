@@ -70,6 +70,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         author,
         compatibility,
         dependencies,
+        tags: Vec::new(),
     })
 }
 
@@ -343,7 +344,15 @@ pub(crate) fn scan_central_skills(root: &Path) -> Result<Vec<Skill>, String> {
     let categories = rows
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(|error| error.to_string())?;
+    let origins = skill_origins(&conn)?;
+    let mut tags = skill_tags(&conn)?;
     for skill in &mut skills {
+        if let Some(tags) = tags.remove(&folder_key(Path::new(&skill.path))) {
+            skill.tags = tags;
+        }
+        if let Some((origin, _)) = origins.get(&skill.id) {
+            skill.source = format!("github.com/{}/{}", origin.owner, origin.repository);
+        }
         if let Some(category) = categories.get(&skill.id) {
             skill.category = category.clone();
         }

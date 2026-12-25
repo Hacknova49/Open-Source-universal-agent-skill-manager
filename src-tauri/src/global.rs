@@ -153,7 +153,7 @@ fn is_inside(path: &Path, folder: &Path) -> bool {
     }
 }
 
-fn folder_key(path: &Path) -> String {
+pub(crate) fn folder_key(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -184,7 +184,7 @@ pub(crate) fn global_links(conn: &Connection) -> Result<Vec<GlobalLink>, String>
 }
 
 /// Skill folder names that are turned off for an agent, in lower case.
-fn exclusions(conn: &Connection, agent_id: &str) -> Result<HashSet<String>, String> {
+pub(crate) fn exclusions(conn: &Connection, agent_id: &str) -> Result<HashSet<String>, String> {
     let mut statement = conn
         .prepare("SELECT skill_folder FROM global_exclusions WHERE agent_id=?1")
         .map_err(|error| error.to_string())?;
@@ -749,6 +749,10 @@ pub(crate) fn connect_agents_blocking(
         }
         match connect_agent(&conn, agent, &options, &mut result) {
             Ok(folders) => {
+                record_activity(
+                    "connect",
+                    &format!("Connected {} to the global directory", agent.name),
+                );
                 result.connected.push(agent.name.clone());
                 had.push((agent.id.clone(), folders));
             }
@@ -1034,7 +1038,11 @@ pub(crate) fn disconnect_agent_from_global(agent_id: String) -> Result<Vec<Agent
     )
     .map_err(|error| error.to_string())?;
     skip_auto_connect(&conn, &agent_id, true)?;
-    detect_agents()
+    let agents = detect_agents()?;
+    if let Some(agent) = agents.iter().find(|agent| agent.id == agent_id) {
+        record_activity("disconnect", &format!("Disconnected {}", agent.name));
+    }
+    Ok(agents)
 }
 
 /// Turns a library skill on or off for one connected agent.
@@ -1483,6 +1491,12 @@ pub(crate) fn start_global_sync(app: tauri::AppHandle) {
                 Ok(report) => {
                     for problem in &report.problems {
                         eprintln!("Global directory: {problem}");
+                    }
+                    if report.adopted > 0 {
+                        record_activity(
+                            "sync",
+                            &format!("Took {} new or edited skill(s) from agents", report.adopted),
+                        );
                     }
                     if report.changed() {
                         let _ = app.emit("uasm://storage-changed", ());

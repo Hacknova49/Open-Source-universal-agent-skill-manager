@@ -47,6 +47,9 @@ pub(crate) struct Skill {
     pub(crate) author: Option<String>,
     pub(crate) compatibility: Vec<String>,
     pub(crate) dependencies: Vec<String>,
+    /// Tags the user gave the skill in UASM.
+    #[serde(default)]
+    pub(crate) tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

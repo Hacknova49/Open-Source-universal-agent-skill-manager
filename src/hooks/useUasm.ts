@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ShortcutSettings, View, Agent, Skill, AppState, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport } from "../types";
 import { pickDetectedAgent } from "../utils/agents";
 import { exportFileName, formatBytes } from "../utils/format";
+import { useLibraryTools } from "./useLibraryTools";
 import { useMcp } from "./useMcp";
 import { useShortcuts } from "./useShortcuts";
 
@@ -37,6 +38,9 @@ export function useUasm() {
   const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
   const [activeAgent, setActiveAgent] = useState<ActiveAgent | null>(null);
+  /** Null while unknown, and in builds that cannot start by themselves. */
+  const [startAtLogin, setStartAtLoginState] = useState<boolean | null>(null);
+  const [setupStartAtLogin, setSetupStartAtLogin] = useState(true);
   const [setupAutoConnect, setSetupAutoConnect] = useState(true);
   const [globalSwitch, setGlobalSwitch] = useState<GlobalSwitchPlan | null>(null);
   const [globalSwitchOptions, setGlobalSwitchOptions] = useState({ importSkills: true, shareAll: true, keepBackup: true });
@@ -53,6 +57,10 @@ export function useUasm() {
 
   const mcp = useMcp(agents, setError);
   const shortcuts = useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage });
+  const libraryTools = useLibraryTools({
+    state, view, setBusy, setError, setStatusMessage, setCapabilities, setSecurityReports, setStagedSkills,
+    setSkills: (skills) => setState((current) => current ? { ...current, skills } : current),
+  });
   const { setMcpConfigurations } = mcp;
   const { setShortcutSettings, setDefaultAgentDraft, setLauncherOpen, setLauncherSkillId, setLauncherAgentId, setLauncherQuery, setLauncherShortcutDraft } = shortcuts;
 
@@ -66,6 +74,11 @@ export function useUasm() {
     setSources(await invoke<SkillSource[]>("get_skill_sources"));
     try {
       setGithubAuthStatus(await invoke<GitHubAuthStatus>("get_github_auth_status"));
+    } catch (reason) {
+      setError(String(reason));
+    }
+    try {
+      setStartAtLoginState(await invoke<boolean | null>("get_start_at_login"));
     } catch (reason) {
       setError(String(reason));
     }
@@ -198,8 +211,9 @@ export function useUasm() {
       setView("skills");
       // A skill in the library reaches an agent only after it is synchronized.
       const added = skills.find((skill) => !state?.skills.some((known) => known.id === skill.id));
-      if (added && detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
-      else if (added && connectedAgents.length > 0) setStatusMessage(`"${added.name}" is now available to ${connectedAgents.map((agent) => agent.name).join(", ")}.`);
+      if (!added) setStatusMessage(`"${item.skill.name}" was already in the library. Updates are now checked at its source.`);
+      else if (detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
+      else if (connectedAgents.length > 0) setStatusMessage(`"${added.name}" is now available to ${connectedAgents.map((agent) => agent.name).join(", ")}.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -262,6 +276,14 @@ export function useUasm() {
           if (setupAutoConnect) showGlobalSwitchResult(connected);
         } catch (reason) {
           setError(String(reason));
+        }
+        // Null in builds that cannot start by themselves; the option is not shown there.
+        if (startAtLogin !== null) {
+          try {
+            await invoke<boolean | null>("set_start_at_login", { enabled: setupStartAtLogin });
+          } catch (reason) {
+            setError(String(reason));
+          }
         }
       }
       setState(next);
@@ -396,6 +418,18 @@ export function useUasm() {
     }
   }
 
+  async function editSkillTags(skill: Skill) {
+    const tags = window.prompt("Enter tags, separated by commas. They are kept in UASM; the skill's files do not change.", skill.tags.join(", "));
+    if (tags === null) return;
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("set_skill_tags", { skillId: skill.id, tags: tags.split(",") });
+      setState((current) => current ? { ...current, skills } : current);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
   async function setAgentDirectory(agent: Agent, path: string | null) {
     setBusy(`Updating ${agent.name}...`);
     setError("");
@@ -489,6 +523,16 @@ export function useUasm() {
     } finally {
       await refresh().catch((reason) => setError(String(reason)));
       setBusy("");
+    }
+  }
+
+  async function setStartAtLogin(enabled: boolean) {
+    setError("");
+    try {
+      setStartAtLoginState(await invoke<boolean | null>("set_start_at_login", { enabled }));
+      setStatusMessage(enabled ? "UASM now starts in the tray when you sign in." : "UASM no longer starts when you sign in.");
+    } catch (reason) {
+      setError(String(reason));
     }
   }
 
@@ -679,7 +723,7 @@ export function useUasm() {
     const query = search.trim().toLowerCase();
     const skills = (state?.skills ?? []).filter((skill) =>
       (activeCategory === "All" || skill.category === activeCategory) &&
-      (!query || `${skill.name} ${skill.description} ${skill.category} ${skill.author ?? ""} ${skill.compatibility.join(" ")} ${skill.dependencies.join(" ")}`.toLowerCase().includes(query))
+      (query.startsWith("#") && query.length > 1 ? skill.tags.some((tag) => tag.toLowerCase().startsWith(query.slice(1))) : !query || `${skill.name} ${skill.description} ${skill.category} ${skill.author ?? ""} ${skill.compatibility.join(" ")} ${skill.dependencies.join(" ")} ${skill.tags.join(" ")}`.toLowerCase().includes(query))
     );
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     return skills.sort((left, right) => {
@@ -700,6 +744,7 @@ export function useUasm() {
   return {
     ...mcp,
     ...shortcuts,
+    ...libraryTools,
     statusMessage,
     state,
     view,
@@ -724,6 +769,8 @@ export function useUasm() {
     syncMode,
     setSyncMode,
     setStatusMessage,
+    setBusy,
+    refresh,
     sources,
     sourceName,
     setSourceName,
@@ -745,6 +792,10 @@ export function useUasm() {
     setStagedSkills,
     capabilities,
     activeAgent,
+    startAtLogin,
+    setStartAtLogin,
+    setupStartAtLogin,
+    setSetupStartAtLogin,
     setupAutoConnect,
     setSetupAutoConnect,
     setAutoConnect,
@@ -776,6 +827,7 @@ export function useUasm() {
     removeGitHubToken,
     exportSkills,
     editSkillCategory,
+    editSkillTags,
     setAgentDirectory,
     useOwnFolders,
     retryStorage,

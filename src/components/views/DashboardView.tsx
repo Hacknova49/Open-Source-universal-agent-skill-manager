@@ -1,7 +1,8 @@
 import { formatBytes } from "../../utils/format";
 import type { ViewProps } from "../../hooks/useUasm";
+import type { Activity } from "../../types";
 
-export function DashboardView({ app, state }: ViewProps) {
+export function DashboardView({ app, state, activity }: ViewProps & { activity: Activity[] }) {
   const {
     agentsOnGlobalDirectory,
     busy,
@@ -63,6 +64,17 @@ export function DashboardView({ app, state }: ViewProps) {
             ))}
           </div>
         </section>
+        {activity.length > 0 && (
+          <section className="panel activity-panel">
+            <div className="panel-heading"><h2>Recent activity</h2></div>
+            <ul className="activity-list">
+              {activity.map((item) => {
+                const date = new Date(item.happenedAt * 1000);
+                return <li key={item.id}><span>{item.detail}</span><time dateTime={date.toISOString()}>{date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></li>;
+              })}
+            </ul>
+          </section>
+        )}
       </div>
     </>
   );

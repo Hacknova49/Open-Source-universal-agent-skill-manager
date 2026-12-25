@@ -1,0 +1,32 @@
+.health-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.health-toolbar p { margin: 0; color: var(--muted); font-size: 13px; }
+.health-sections { display: grid; gap: 14px; }
+.health-notice { margin: 0; }
+.health-agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.health-agent { display: grid; gap: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); padding: 12px; text-align: left; font-size: 13px; }
+.health-agent:hover { background: var(--subtle); }
+.health-agent.active { border-color: var(--accent); background: var(--accent-soft); }
+.health-agent strong { font-size: 18px; }
+.health-agent small { color: var(--muted); font-size: 12px; }
+.health-subheading { margin: 6px 0; font-size: 14px; }
+.health-row { display: flex; align-items: flex-start; gap: 12px; border-top: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
+.health-name { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.health-name small { color: var(--muted); font-size: 12px; }
+.health-name summary { width: fit-content; color: var(--muted); font-size: 12px; cursor: pointer; }
+.health-name ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.55; }
+.health-name li { margin: 4px 0; }
+.health-grade { flex: none; min-width: 58px; text-align: center; font-weight: 700; }
+.health-filter { width: min(320px, 100%); height: 38px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; }
+.health-form { display: grid; gap: 12px; margin-top: 14px; }
+.health-form label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
+.health-form small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.health-form input, .health-form textarea { width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font-weight: 400; resize: vertical; }
+.health-form .health-code, .health-editor { font: 12px/1.6 Consolas, monospace; }
+.health-editor { width: 100%; height: 56vh; margin-top: 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--subtle); padding: 14px; resize: vertical; tab-size: 2; }
+.health-files { margin-top: 10px; color: var(--muted); font-size: 12px; }
+.health-files summary { cursor: pointer; }
+.health-files ul { max-height: 130px; overflow: auto; margin: 6px 0 0; padding-left: 18px; line-height: 1.6; overflow-wrap: anywhere; }
+.health-alert { margin-top: 12px; white-space: pre-line; }
+.health-form .health-alert { margin-top: 0; }
+.health-actions { flex-wrap: wrap; align-items: center; margin-top: 14px; }
+.health-actions > span { margin-right: auto; color: var(--muted); font-size: 12px; }

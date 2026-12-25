@@ -351,3 +351,29 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .setup-option { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 18px; text-align: left; font-size: 13px; }
 .setup-option span { display: grid; gap: 2px; }
 .setup-option small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.marketplace-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.preset-card > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 10px 0; color: var(--muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.preset-agent { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; border-top: 1px solid var(--line); padding: 9px 0; font-size: 13px; }
+.preset-agent > span { flex: 1 1 110px; display: grid; gap: 2px; }
+.preset-agent small { color: var(--muted); font-size: 12px; }
+.agent-card .preset-agent .directory-option, .agent-card .preset-actions .directory-option { margin-top: 0; }
+.preset-actions { width: 100%; margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.preset-form { display: grid; gap: 10px; margin-top: 14px; }
+.preset-form > input { height: 40px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; }
+.dialog-agents.preset-skills { max-height: 42vh; }
+.updates-actions { margin-top: 14px; }
+.staged-item details { margin-top: 8px; font-size: 13px; }
+.staged-item summary { cursor: pointer; color: var(--muted); }
+.staged-item .text-button { margin-left: 10px; }
+.document-dialog { width: min(820px, calc(100vw - 32px)); }
+.document-dialog pre { max-height: 68vh; overflow: auto; margin: 14px 0 0; border-radius: 9px; background: var(--subtle); color: var(--text); padding: 14px; font: 12px/1.6 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.staged-item .directory-warning { color: var(--amber); }
+
+.skill-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 12px; }
+.skill-tags .tag { border: 0; color: var(--accent-text); }
+.list-layout .skill-tags { grid-column: 1 / -1; margin: 0; }
+.activity-list { list-style: none; margin: 0; padding: 4px 18px 12px; }
+.activity-list li { display: flex; justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--line); padding: 9px 0; font-size: 13px; }
+.activity-list li:last-child { border-bottom: 0; }
+.activity-list time { flex: none; color: var(--muted); font-size: 12px; }
+.dashboard-grid .activity-panel { grid-column: 1 / -1; }

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import type { Agent, AppState, McpConfiguration, Skill } from "./types";
+import type { Agent, AppState, McpConfiguration, Skill, SkillUpdate } from "./types";
 
 type Arguments = Record<string, unknown>;
 
@@ -24,7 +24,7 @@ const claude: Agent = {
 };
 const skill = (id: string): Skill => ({
   id, name: `Skill ${id}`, description: "", category: "Design", path: `C:\\library\\${id}`, source: "Local",
-  version: null, author: null, compatibility: [], dependencies: [],
+  version: null, author: null, compatibility: [], dependencies: [], tags: [],
 });
 const ready: AppState = {
   initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
@@ -49,7 +49,15 @@ beforeEach(() => {
     get_skill_sources: [],
     get_github_auth_status: { tokenStored: false },
     get_security_reports: [],
+    get_start_at_login: false,
     get_capability_matrix: [],
+    get_presets: [],
+    get_activity: [],
+    get_projects: [],
+    get_git_backup_status: { gitAvailable: true, url: null, automatic: false, lastSync: null, lastError: null, pendingChanges: 0, items: [] },
+    get_git_backup_history: [],
+    get_skill_health: { agents: [], overlaps: [], skills: [] },
+    get_cli_status: { path: "C:\\UASM\\uasm-cli.exe", exists: true, skill: "missing" },
     get_mcp_configurations: [mcp(null)],
     get_active_agent: { application: "", agentId: null, agentName: null, project: null },
   };
@@ -82,8 +90,8 @@ describe("starting the app", () => {
 
   it("opens every view", async () => {
     render(<App />);
-    for (const name of ["Skill Explorer", "Coding Agents", "Shortcuts", "Skill Sources", "Security Center", "MCP Servers", "Capability Explorer", "Settings"]) {
-      const labels: Record<string, string> = { "Skill Explorer": "Skills", "Coding Agents": "Agents", "Skill Sources": "Sources", "Security Center": "Security", "Capability Explorer": "Capabilities" };
+    for (const name of ["Skill Explorer", "Presets", "Skill Health", "Project Skills", "Git Backup", "Coding Agents", "Shortcuts", "Skill Sources", "Security Center", "MCP Servers", "Capability Explorer", "Settings"]) {
+      const labels: Record<string, string> = { "Skill Explorer": "Skills", "Coding Agents": "Agents", "Skill Sources": "Sources", "Security Center": "Security", "Skill Health": "Health", "Project Skills": "Projects", "Capability Explorer": "Capabilities" };
       fireEvent.click(await screen.findByTitle(labels[name] ?? name));
       expect(screen.getByRole("heading", { level: 1, name })).toBeTruthy();
     }
@@ -126,11 +134,23 @@ describe("the global directory", () => {
       return ready;
     };
     answers.set_auto_connect = { connected: ["Claude Code"], added: 2, replaced: 0, unchanged: 0, freedBytes: 0, backupPath: null, backupBytes: 0, warnings: [] };
+    answers.set_start_at_login = true;
     render(<App />);
+    expect(await screen.findByLabelText(/Start UASM when I sign in/)).toBeTruthy();
     fireEvent.click(await screen.findByText("Choose library folder"));
     expect(await screen.findByText(/Connected Claude Code. 2 skills moved/)).toBeTruthy();
     expect(calls("set_storage_directory")).toEqual([{ path: "C:\\picked" }]);
     expect(calls("set_auto_connect")).toEqual([{ enabled: true }]);
+    expect(calls("set_start_at_login")).toEqual([{ enabled: true }]);
+  });
+
+  it("turns starting at sign-in on and off in the settings", async () => {
+    answers.set_start_at_login = (args: Arguments) => args.enabled;
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Settings"));
+    fireEvent.click(await screen.findByRole("button", { name: "Start at sign-in" }));
+    fireEvent.click(await screen.findByText("Do not start at sign-in"));
+    await waitFor(() => expect(calls("set_start_at_login")).toEqual([{ enabled: true }, { enabled: false }]));
   });
 
   const connected: Agent = { ...claude, connected: true, usesGlobalDirectory: true, linkStyle: "mirror", skillPath: "C:\\library\\Agents\\claude" };
@@ -168,6 +188,73 @@ describe("the global directory", () => {
     fireEvent.click(await screen.findByText("Turn off"));
     expect(await screen.findByText("Turn on")).toBeTruthy();
     expect(calls("set_global_skill_enabled")).toEqual([{ agentId: "claude", skillId: "a", enabled: false }]);
+  });
+});
+
+describe("finding, updating and grouping skills", () => {
+  const report = (riskLevel: string) => ({ skillId: "x", skillName: "x", riskLevel, findings: [], disclaimer: "" });
+
+  it("previews a marketplace skill before it can be installed", async () => {
+    answers.search_marketplace = [
+      { id: "o/r/pdf", skillId: "pdf", name: "pdf", source: "o/r", installs: 5 },
+      { id: "o/r/a", skillId: "a", name: "Skill a", source: "o/r", installs: 1 },
+    ];
+    answers.get_app_state = { ...ready, skills: [{ ...skill("a"), source: "github.com/o/r" }] };
+    answers.preview_marketplace_skill = [{ skill: { ...skill("pdf"), path: "C:\\staged\\pdf" }, securityReport: report("medium") }];
+    answers.read_skill_document = "<b>instructions</b>";
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Sources"));
+    fireEvent.change(await screen.findByLabelText("Search the marketplace"), { target: { value: "pdf" } });
+    fireEvent.click(screen.getByText("Search"));
+    fireEvent.click(await screen.findByLabelText("Preview pdf from o/r"));
+    expect(await screen.findByText("Install reviewed skill")).toBeTruthy();
+    expect(screen.getByText("In library")).toBeTruthy();
+    expect(calls("preview_marketplace_skill")).toEqual([{ source: "o/r", skillId: "pdf" }]);
+    fireEvent.click(screen.getByText("Read SKILL.md"));
+    expect(await screen.findByText("<b>instructions</b>")).toBeTruthy();
+    expect(calls("read_skill_document")).toEqual([{ skillPath: "C:\\staged\\pdf" }]);
+  });
+
+  it("updates edited and risky skills only one by one", async () => {
+    const update = (id: string, more: Partial<SkillUpdate> = {}): SkillUpdate => ({
+      skillId: id, skillName: `Skill ${id}`, source: "o/r", status: "update", detail: "", localChanges: false,
+      files: [["SKILL.md", "changed"]], securityReport: report("low"), ...more,
+    });
+    answers.check_skill_updates = [
+      update("a"), update("b"), update("edited", { localChanges: true }), update("risky", { securityReport: report("high") }),
+    ];
+    answers.apply_skill_update = ready.skills;
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    fireEvent.click(await screen.findByText("Check for updates"));
+    fireEvent.click(await screen.findByText("Update 2 skills without edits or high risk"));
+    expect(await screen.findByText("2 updates available")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Update Skill edited"));
+    expect(await screen.findByText("1 update available")).toBeTruthy();
+    expect(calls("apply_skill_update")).toEqual([
+      { skillId: "a", replaceLocalChanges: false },
+      { skillId: "b", replaceLocalChanges: false },
+      { skillId: "edited", replaceLocalChanges: true },
+    ]);
+  });
+
+  it("creates a preset and turns it on for an agent", async () => {
+    const entry = { skillId: "a", skillName: "Skill a", agentId: "claude", agentName: "Claude Code", status: "available", managed: false, connected: true, detail: "" };
+    answers.get_app_state = { ...ready, agents: [{ ...claude, connected: true, usesGlobalDirectory: true }] };
+    answers.get_capability_matrix = [entry];
+    answers.save_preset = [{ id: 1, name: "Work", skillIds: ["a"] }];
+    answers.apply_preset = [{ ...entry, status: "enabled" }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Presets"));
+    fireEvent.click(await screen.findByText("+ New preset"));
+    fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: "Work" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Skill a"));
+    fireEvent.click(screen.getByText("Save preset (1)"));
+    expect(await screen.findByText("0 of 1 on")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Turn on Work for Claude Code"));
+    expect(await screen.findByText("1 of 1 on")).toBeTruthy();
+    expect(calls("save_preset")).toEqual([{ id: null, name: "Work", skillIds: ["a"] }]);
+    expect(calls("apply_preset")).toEqual([{ id: 1, agentIds: ["claude"], mode: "add" }]);
   });
 });
 
