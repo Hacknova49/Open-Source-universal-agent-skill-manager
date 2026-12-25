@@ -6,6 +6,13 @@ import type { Agent, AppState, McpConfiguration, Skill, SkillUpdate } from "./ty
 
 type Arguments = Record<string, unknown>;
 
+/** Pages used less often are behind "More pages". */
+async function findPage(title: string) {
+  await screen.findByTitle("Settings");
+  if (!screen.queryByTitle(title)) fireEvent.click(screen.getByTitle("More pages"));
+  return screen.getByTitle(title);
+}
+
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -88,11 +95,20 @@ describe("starting the app", () => {
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
   });
 
+  it("switches between dark and light", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByLabelText("Use dark mode"));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    fireEvent.click(screen.getByTitle("Settings"));
+    fireEvent.click(screen.getByRole("button", { name: "Light" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
   it("opens every view", async () => {
     render(<App />);
     for (const name of ["Skill Explorer", "Presets", "Skill Health", "Project Skills", "Git Backup", "Coding Agents", "Shortcuts", "Skill Sources", "Security Center", "MCP Servers", "Capability Explorer", "Settings"]) {
       const labels: Record<string, string> = { "Skill Explorer": "Skills", "Coding Agents": "Agents", "Skill Sources": "Sources", "Security Center": "Security", "Skill Health": "Health", "Project Skills": "Projects", "Capability Explorer": "Capabilities" };
-      fireEvent.click(await screen.findByTitle(labels[name] ?? name));
+      fireEvent.click(await findPage(labels[name] ?? name));
       expect(screen.getByRole("heading", { level: 1, name })).toBeTruthy();
     }
   });
@@ -105,7 +121,7 @@ describe("getting skills to agents", () => {
     answers.install_staged_skill = [skill("a"), skill("b")];
     answers.sync_skill = [claude];
     render(<App />);
-    fireEvent.click(await screen.findByText("+ Import skill"));
+    fireEvent.click(await screen.findByText("Import skill"));
     fireEvent.click(await screen.findByText("Install reviewed skill"));
     fireEvent.click(await screen.findByText("Sync skill"));
     await waitFor(() => expect(calls("sync_skill")).toEqual([
@@ -148,8 +164,8 @@ describe("the global directory", () => {
     answers.set_start_at_login = (args: Arguments) => args.enabled;
     render(<App />);
     fireEvent.click(await screen.findByTitle("Settings"));
-    fireEvent.click(await screen.findByRole("button", { name: "Start at sign-in" }));
-    fireEvent.click(await screen.findByText("Do not start at sign-in"));
+    fireEvent.click(await screen.findByRole("switch", { name: "Start at sign-in", checked: false }));
+    fireEvent.click(await screen.findByRole("switch", { name: "Start at sign-in", checked: true }));
     await waitFor(() => expect(calls("set_start_at_login")).toEqual([{ enabled: true }, { enabled: false }]));
   });
 
@@ -184,9 +200,9 @@ describe("the global directory", () => {
     answers.get_capability_matrix = [entry];
     answers.set_global_skill_enabled = [{ ...entry, status: "available" }];
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Capabilities"));
-    fireEvent.click(await screen.findByText("Turn off"));
-    expect(await screen.findByText("Turn on")).toBeTruthy();
+    fireEvent.click(await findPage("Capabilities"));
+    fireEvent.click(await screen.findByRole("switch", { name: "Skill a for Claude Code", checked: true }));
+    expect(await screen.findByRole("switch", { name: "Skill a for Claude Code", checked: false })).toBeTruthy();
     expect(calls("set_global_skill_enabled")).toEqual([{ agentId: "claude", skillId: "a", enabled: false }]);
   });
 });
@@ -245,8 +261,8 @@ describe("finding, updating and grouping skills", () => {
     answers.save_preset = [{ id: 1, name: "Work", skillIds: ["a"] }];
     answers.apply_preset = [{ ...entry, status: "enabled" }];
     render(<App />);
-    fireEvent.click(await screen.findByTitle("Presets"));
-    fireEvent.click(await screen.findByText("+ New preset"));
+    fireEvent.click(await findPage("Presets"));
+    fireEvent.click(await screen.findByText("New preset"));
     fireEvent.change(screen.getByLabelText("Preset name"), { target: { value: "Work" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByText("Skill a"));
     fireEvent.click(screen.getByText("Save preset (1)"));
@@ -262,7 +278,7 @@ describe("MCP credentials", () => {
   it("needs a variable name, so the server receives the secret", async () => {
     answers.set_mcp_credential = [mcp("API_KEY")];
     render(<App />);
-    fireEvent.click(await screen.findByTitle("MCP Servers"));
+    fireEvent.click(await findPage("MCP Servers"));
     const store = await screen.findByText<HTMLButtonElement>("Store");
     fireEvent.change(screen.getByLabelText("Credential for web"), { target: { value: "secret" } });
     expect(store.disabled).toBe(true);
@@ -277,7 +293,7 @@ describe("MCP credentials", () => {
   it("is not offered for servers that connect to a URL", async () => {
     answers.get_mcp_configurations = [mcp(null, true)];
     render(<App />);
-    fireEvent.click(await screen.findByTitle("MCP Servers"));
+    fireEvent.click(await findPage("MCP Servers"));
     const servers = (await screen.findByText("Servers")).closest("section")!;
     expect(within(servers).queryByText("Store")).toBeNull();
   });

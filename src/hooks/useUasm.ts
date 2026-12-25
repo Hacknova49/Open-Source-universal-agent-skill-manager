@@ -8,6 +8,7 @@ import { pickDetectedAgent } from "../utils/agents";
 import { exportFileName, formatBytes } from "../utils/format";
 import { useLibraryTools } from "./useLibraryTools";
 import { useMcp } from "./useMcp";
+import { usePrompt } from "./usePrompt";
 import { useShortcuts } from "./useShortcuts";
 
 /** The state of the whole window and everything the user can do in it. */
@@ -55,6 +56,7 @@ export function useUasm() {
   const connectedAgents = detectedAgents.filter((agent) => agent.connected);
   const unconnectedAgents = detectedAgents.filter((agent) => !agent.connected);
 
+  const { ask, prompt } = usePrompt();
   const mcp = useMcp(agents, setError);
   const shortcuts = useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage });
   const libraryTools = useLibraryTools({
@@ -332,7 +334,7 @@ export function useUasm() {
   }
 
   async function importZipUrl() {
-    const url = window.prompt("Enter a ZIP archive URL containing SKILL.md:");
+    const url = await ask({ title: "Import from a ZIP URL", message: "The archive must contain a SKILL.md file. It is inspected before you install it.", label: "Archive URL", placeholder: "https://", action: "Continue" });
     if (!url?.trim()) return;
     setBusy("Downloading and inspecting skill archive...");
     setError("");
@@ -400,10 +402,13 @@ export function useUasm() {
   }
 
   async function editSkillCategory(skill: Skill) {
-    const category = window.prompt(
-      "Enter a category name. Leave it empty to use the skill's original metadata category.",
-      skill.category,
-    );
+    const category = await ask({
+      title: `Category of ${skill.name}`,
+      message: "Leave it empty to use the skill's original metadata category.",
+      label: "Category",
+      value: skill.category,
+      action: "Save",
+    });
     if (category === null) return;
     setError("");
     try {
@@ -419,7 +424,7 @@ export function useUasm() {
   }
 
   async function editSkillTags(skill: Skill) {
-    const tags = window.prompt("Enter tags, separated by commas. They are kept in UASM; the skill's files do not change.", skill.tags.join(", "));
+    const tags = await ask({ title: `Tags of ${skill.name}`, message: "They are kept in UASM; the skill's files do not change.", label: "Tags, separated by commas", value: skill.tags.join(", "), action: "Save" });
     if (tags === null) return;
     setError("");
     try {
@@ -616,7 +621,7 @@ export function useUasm() {
   }
 
   async function registerAgent() {
-    const name = window.prompt("Enter the coding agent name:");
+    const name = await ask({ title: "Register an agent", message: "Next, you choose the folder where the agent looks for skills.", label: "Agent name", action: "Choose folder..." });
     if (!name?.trim()) return;
     const path = await open({ directory: true, multiple: false, title: "Choose the agent's skill directory" });
     if (typeof path !== "string") return;
@@ -745,6 +750,7 @@ export function useUasm() {
     ...mcp,
     ...shortcuts,
     ...libraryTools,
+    prompt,
     statusMessage,
     state,
     view,

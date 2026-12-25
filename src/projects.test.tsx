@@ -77,7 +77,7 @@ describe("project skills", () => {
     const add = await screen.findByText("Add project folder");
     answers.get_projects = [project];
     fireEvent.click(add);
-    fireEvent.click(await screen.findByText("+ Add skills"));
+    fireEvent.click(await screen.findByText("Add skills..."));
     const dialog = within(screen.getByRole("dialog"));
     fireEvent.click(dialog.getByText("pdf"));
     fireEvent.click(dialog.getByText("Add to project (1)"));

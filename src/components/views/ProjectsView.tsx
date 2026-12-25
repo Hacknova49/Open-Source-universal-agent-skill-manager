@@ -3,7 +3,10 @@ import type { useProjects } from "../../hooks/useProjects";
 import type { Uasm } from "../../hooks/useUasm";
 import type { AppState } from "../../types";
 import type { ProjectDetails, ProjectFolder, ProjectSkill, TeamSkill } from "../../types/projects";
-import "../../styles/projects.css";
+import { Dialog } from "../ui/Dialog";
+import { Hint } from "../ui/Hint";
+import { Menu } from "../ui/Menu";
+import { Monogram, SearchField } from "../ui/controls";
 
 type PartProps = { part: ReturnType<typeof useProjects>; app: Uasm; state: AppState };
 type SectionProps = PartProps & { details: ProjectDetails };
@@ -46,33 +49,32 @@ export function ProjectsView({ part, app, state }: PartProps) {
     return (
       <div className="empty large">
         <strong>No projects yet</strong>
-        <p>Add the folder of a code project to manage the skills inside it, such as those in .claude/skills. They are shared with your team through Git.</p>
-        <p><button className="primary" disabled={busy} onClick={addProject}>Add project folder</button></p>
+        <p>Add a code project to manage the skills inside it.</p>
+        <button type="button" className="primary" disabled={busy} onClick={addProject}>Add project folder</button>
       </div>
     );
   }
 
   return (
-    <div className="projects-layout">
+    <div className="split">
       <section className="panel">
-        <div className="panel-heading"><h2>Projects</h2><button disabled={busy} onClick={addProject}>+ Add project</button></div>
-        <div className="projects-list">
+        <div className="panel-heading"><h2>Projects</h2><button type="button" className="link-button" disabled={busy} onClick={addProject}>Add</button></div>
+        <div className="source-list">
           {projects.map((project) => {
             const selected = project.id === details?.project.id;
             return (
-              <div className={selected ? "project-entry selected" : "project-entry"} key={project.id}>
-                <button className="project-open" aria-current={selected ? "true" : undefined} title={project.path} disabled={busy} onClick={() => showProject(project.id)}>
-                  <strong>{project.name}</strong>
-                  <small>{project.missing ? "Folder not found" : project.path}</small>
+              <div className={selected ? "source-entry selected" : "source-entry"} key={project.id}>
+                <button type="button" className="row" aria-current={selected ? "true" : undefined} title={project.path} disabled={busy} onClick={() => showProject(project.id)}>
+                  <span className="row-text"><strong>{project.name}</strong>{project.missing && <small>Folder not found</small>}</span>
                 </button>
-                <button className="text-button" aria-label={`Forget ${project.name}`} disabled={busy} onClick={() => forgetProject(project)}>Forget</button>
+                <Menu label={`More actions for ${project.name}`} disabled={busy} items={[{ label: "Forget project...", danger: true, run: () => forgetProject(project) }]} />
               </div>
             );
           })}
         </div>
       </section>
 
-      <div className="projects-main">
+      <div className="stack">
         {details?.project.missing && (
           <div className="empty large">
             <strong>{details.project.name} is not here right now</strong>
@@ -107,27 +109,28 @@ function SkillsSection({ part, app, state, details }: SectionProps) {
     <section className="panel">
       <div className="panel-heading">
         <h2>Skills in {details.project.name}</h2>
-        <button disabled={busy || state.skills.length === 0} onClick={() => setDraft({ skillIds: [], folders: suggestedFolders(details.folders, installedAgents(state)) })}>+ Add skills</button>
+        <button type="button" className="link-button" disabled={busy || state.skills.length === 0} onClick={() => setDraft({ skillIds: [], folders: suggestedFolders(details.folders, installedAgents(state)) })}>Add skills...</button>
       </div>
-      {problems.map((folder) => <p className="project-note warning" key={folder.path}>{folder.problem}</p>)}
-      {details.skills.length === 0 && <p className="project-note">This project has no skills yet. Added skills are real copies, so they can be committed to Git.</p>}
+      <div className="rows">
+      {problems.map((folder) => <p className="row warning-text" key={folder.path}>{folder.problem}</p>)}
+      {details.skills.length === 0 && <p className="row value">No skills yet.</p>}
       {details.skills.map((skill) => {
         const status = SKILL_STATUS[skill.status];
         const place = `${skill.folder}/${skill.directory}`;
         return (
-          <div className="project-row" key={place}>
-            <span>
-              <strong>{skill.name}</strong>
-              <small>{place}</small>
+          <div className="row wrap" key={place}>
+            <span className="row-text">
+              <strong title={place}>{skill.name}</strong>
               {skill.detail && <small>{skill.detail}</small>}
             </span>
             <span className={`tag ${status.style}`}>{status.label}</span>
-            {skill.status === "different" && <button className="text-button directory-option" aria-label={`Compare ${place}`} disabled={busy} onClick={() => reviewSkill(skill)}>Compare</button>}
-            {skill.status === "project" && <button className="text-button directory-option" aria-label={`Save ${place} to the library`} disabled={busy} onClick={() => reviewSkill(skill)}>Save to library</button>}
-            {["same", "different", "project"].includes(skill.status) && <button className="text-button" aria-label={`Remove ${place}`} disabled={busy} onClick={() => removeSkill(skill)}>Remove</button>}
+            {skill.status === "different" && <button type="button" className="link-button" aria-label={`Compare ${place}`} disabled={busy} onClick={() => reviewSkill(skill)}>Compare</button>}
+            {skill.status === "project" && <button type="button" className="link-button" aria-label={`Save ${place} to the library`} disabled={busy} onClick={() => reviewSkill(skill)}>Save to library</button>}
+            {["same", "different", "project"].includes(skill.status) && <button type="button" className="link-button danger" aria-label={`Remove ${place}`} disabled={busy} onClick={() => removeSkill(skill)}>Remove</button>}
           </div>
         );
       })}
+      </div>
     </section>
   );
 }
@@ -141,31 +144,32 @@ function TeamSection({ part, app, details }: SectionProps) {
   return (
     <section className="panel">
       <div className="panel-heading">
-        <h2>Team list</h2>
+        <h2>Team list</h2><Hint label="the team list">The file uasm-skills.json in the project tells your team which skills it uses and where they come from. On another computer, UASM installs the missing ones from it. Skills from GitHub are inspected and shown to you first; after you install one, choose “Install missing skills” again.</Hint>
         <span>
-          {missing.length > 0 && <button disabled={busy} onClick={() => installTeamSkills(app.setStagedSkills)}>Install missing skills ({missing.length})</button>}
-          <button disabled={busy || details.skills.length === 0 || Boolean(team?.error)} onClick={saveTeamList}>{team ? "Update list" : "Create list"}</button>
+          {missing.length > 0 && <button type="button" className="link-button" disabled={busy} onClick={() => installTeamSkills(app.setStagedSkills)}>Install missing skills ({missing.length})</button>}
+          <button type="button" className="link-button" disabled={busy || details.skills.length === 0 || Boolean(team?.error)} onClick={saveTeamList}>{team ? "Update list" : "Create list"}</button>
         </span>
       </div>
-      {!team && <p className="project-note">Create uasm-skills.json in the project to tell your team which skills it uses and where they come from. On another computer, UASM installs the missing ones from it.</p>}
-      {team?.error && <p className="project-note warning">{team.error}</p>}
-      {missing.some((skill) => skill.status === "github") && <p className="project-note">Skills from GitHub are inspected and shown to you first. After you install one, come back here and choose "Install missing skills" again.</p>}
+      <div className="rows">
+      {!team && <p className="row value">Not created yet.</p>}
+      {team?.error && <p className="row warning-text">{team.error}</p>}
       {team?.skills.map((skill, index) => {
         const status = TEAM_STATUS[skill.status];
         const { link } = skill;
         return (
-          <div className="project-row" key={`${skill.folder}-${index}`}>
-            <span>
+          <div className="row wrap" key={`${skill.folder}-${index}`}>
+            <span className="row-text">
               <strong>{skill.name || skill.folder}</strong>
               <small>{[skill.source ?? "No GitHub source", skill.targets.join(", ")].filter(Boolean).join(" · ")}</small>
               {skill.detail && <small>{skill.detail}</small>}
               {skill.status === "unavailable" && <small>Ask the person who made the list for this skill.</small>}
             </span>
             <span className={`tag ${status.style}`}>{status.label}</span>
-            {skill.status === "github" && link && <button className="text-button directory-option" aria-label={`Preview ${skill.name}`} disabled={busy} onClick={() => previewLink(skill.name, link, app.setStagedSkills)}>Preview</button>}
+            {skill.status === "github" && link && <button type="button" className="link-button" aria-label={`Preview ${skill.name}`} disabled={busy} onClick={() => previewLink(skill.name, link, app.setStagedSkills)}>Preview</button>}
           </div>
         );
       })}
+      </div>
     </section>
   );
 }
@@ -178,37 +182,36 @@ function SuggestionsSection({ part, app, state, details }: SectionProps) {
   return (
     <section className="panel">
       <div className="panel-heading"><h2>Suggestions</h2></div>
-      {technologies.length === 0 && <p className="project-note">UASM found no known project files, such as package.json or Cargo.toml, in the top folder.</p>}
-      {technologies.length > 0 && suggestions.length === 0 && <p className="project-note">No other skill in your library fits this project.</p>}
+      <div className="rows">
+      {technologies.length === 0 && <p className="row value">UASM found no known project files, such as package.json or Cargo.toml, in the top folder.</p>}
+      {technologies.length > 0 && suggestions.length === 0 && <p className="row value">No other skill in your library fits this project.</p>}
       {suggestions.map((suggestion) => (
-        <div className="project-row" key={suggestion.skillId}>
-          <span><strong>{suggestion.name}</strong><small>{suggestion.reason}</small></span>
-          <button className="text-button directory-option" aria-label={`Add ${suggestion.name}`} disabled={busy} onClick={() => setDraft({ skillIds: [suggestion.skillId], folders: suggestedFolders(details.folders, installedAgents(state)) })}>Add</button>
+        <div className="row wrap" key={suggestion.skillId}>
+          <span className="row-text"><strong>{suggestion.name}</strong><small>{suggestion.reason}</small></span>
+          <button type="button" className="link-button" aria-label={`Add ${suggestion.name}`} disabled={busy} onClick={() => setDraft({ skillIds: [suggestion.skillId], folders: suggestedFolders(details.folders, installedAgents(state)) })}>Add</button>
         </div>
       ))}
       {technologies.length > 0 && (
-        <div className="project-terms">
-          <p>Search skills.sh for more. Only the word on the button is sent, and only when you click it.</p>
+        <div className="group"><p>More on skills.sh. Only the word you click is sent.</p><div className="form-line">
           {technologies.slice(0, 8).map((technology) => (
-            <button className="secondary" key={technology.name} title={`${technology.name}, found in ${technology.file}`} disabled={busy} onClick={() => searchFor(technology.searchTerm)}>Search "{technology.searchTerm}"</button>
+            <button type="button" className="secondary" key={technology.name} title={`${technology.name}, found in ${technology.file}`} disabled={busy} onClick={() => searchFor(technology.searchTerm)}>Search "{technology.searchTerm}"</button>
           ))}
-        </div>
+        </div></div>
       )}
-      {search && (
-        <div className="project-search">
-          <div className="panel-heading"><h2>Results for "{search.term}"</h2><button onClick={() => setSearch(null)}>Close results</button></div>
-          {search.results.length === 0 && <p className="project-note">No skills found.</p>}
+      {search && <>
+          <div className="row"><strong className="row-text">Results for "{search.term}"</strong><button type="button" className="link-button" onClick={() => setSearch(null)}>Close results</button></div>
+          {search.results.length === 0 && <p className="row value">No skills found.</p>}
           {search.results.map((item) => {
             const installed = state.skills.some((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
             return (
-              <div className="project-row" key={item.id}>
-                <span><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
-                {installed ? <span className="tag success">In library</span> : <button className="text-button directory-option" aria-label={`Preview ${item.name} from ${item.source}`} disabled={busy} onClick={() => previewResult(item, app.setStagedSkills)}>Preview</button>}
+              <div className="row wrap" key={item.id}>
+                <Monogram name={item.name} /><span className="row-text"><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
+                {installed ? <span className="tag success">In library</span> : <button type="button" className="link-button" aria-label={`Preview ${item.name} from ${item.source}`} disabled={busy} onClick={() => previewResult(item, app.setStagedSkills)}>Preview</button>}
               </div>
             );
           })}
-        </div>
-      )}
+      </>}
+      </div>
     </section>
   );
 }
@@ -230,12 +233,18 @@ function AddSkillsDialog({ part, app, state, details }: SectionProps) {
   const ordered = [...folders.filter(isLikely), ...folders.filter((folder) => !isLikely(folder))];
 
   return (
-    <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <section className="dialog project-dialog" role="dialog" aria-modal="true" aria-label={`Add skills to ${details.project.name}`}>
-        <div className="dialog-head"><div><p className="eyebrow">PROJECT SKILLS</p><h2>Add skills to {details.project.name}</h2></div><button onClick={close} aria-label="Close">×</button></div>
+    <Dialog
+      title={`Add skills to ${details.project.name}`}
+      size="medium"
+      onClose={close}
+      footer={<>
+        <button type="button" className="secondary" onClick={close}>Cancel</button>
+        <button type="button" className="primary" disabled={Boolean(app.busy) || draft.skillIds.length === 0 || draft.folders.length === 0} onClick={() => addSkills(draft.skillIds, draft.folders)}>Add to project ({draft.skillIds.length})</button>
+      </>}
+    >
         <h3>Skills from your library</h3>
-        <input className="project-filter" type="search" aria-label="Filter skills" placeholder="Filter skills" value={filter} onChange={(event) => setFilter(event.target.value)} />
-        <div className="dialog-agents">
+        <SearchField aria-label="Filter skills" placeholder="Filter skills" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        <div className="choices">
           {shown.map((skill) => (
             <label key={skill.id}>
               <input type="checkbox" checked={draft.skillIds.includes(skill.id)} onChange={() => setDraft({ ...draft, skillIds: toggle(draft.skillIds, skill.id) })} />
@@ -244,7 +253,7 @@ function AddSkillsDialog({ part, app, state, details }: SectionProps) {
           ))}
         </div>
         <h3>Project folders</h3>
-        <div className="dialog-agents">
+        <div className="choices">
           {ordered.map((folder) => (
             <label key={folder.path}>
               <input type="checkbox" checked={draft.folders.includes(folder.path)} onChange={() => setDraft({ ...draft, folders: toggle(draft.folders, folder.path) })} />
@@ -253,12 +262,7 @@ function AddSkillsDialog({ part, app, state, details }: SectionProps) {
           ))}
         </div>
         <p>Each skill is copied into each chosen folder. A skill that is already there is not replaced.</p>
-        <div className="dialog-actions">
-          <button className="secondary" onClick={close}>Cancel</button>
-          <button className="primary" disabled={Boolean(app.busy) || draft.skillIds.length === 0 || draft.folders.length === 0} onClick={() => addSkills(draft.skillIds, draft.folders)}>Add to project ({draft.skillIds.length})</button>
-        </div>
-      </section>
-    </div>
+    </Dialog>
   );
 }
 
@@ -271,14 +275,22 @@ function ReviewDialog({ part, app }: PartProps) {
   const report = review.securityReport;
 
   return (
-    <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <section className="dialog project-dialog" role="dialog" aria-modal="true" aria-label={`Review ${review.name}`}>
-        <div className="dialog-head"><div><p className="eyebrow">PROJECT SKILL</p><h2>{review.name}</h2></div><button onClick={close} aria-label="Close">×</button></div>
+    <Dialog
+      label={`Review ${review.name}`}
+      eyebrow="Project skill"
+      title={review.name}
+      size="medium"
+      onClose={close}
+      footer={<>
+        {review.inLibrary && <button type="button" className="secondary" disabled={busy} onClick={updateFromLibrary}>Use library version in project</button>}
+        <button type="button" className="primary" disabled={busy} onClick={saveToLibrary}>{review.inLibrary ? "Use project version in library" : "Save to library"}</button>
+      </>}
+    >
         <p>{review.inLibrary
           ? "The project and your library have different versions. Choose which one to keep; the other one goes to Backups."
           : "Your library does not have this skill. Saving it there makes it available to your connected agents."}</p>
-        <article className="staged-item">
-          <div className="staged-heading"><strong>Version in the project</strong><span className={`tag risk-${report.riskLevel}`}>{report.riskLevel} risk</span></div>
+        <article className="review">
+          <div className="review-head"><strong>Version in the project</strong><span className={`tag risk-${report.riskLevel}`}>{report.riskLevel} risk</span></div>
           <small>{review.folder}/{review.directory}</small>
           {review.files.length > 0 && (
             <details open>
@@ -293,11 +305,6 @@ function ReviewDialog({ part, app }: PartProps) {
             </details>
           )}
         </article>
-        <div className="dialog-actions">
-          {review.inLibrary && <button className="secondary" disabled={busy} onClick={updateFromLibrary}>Use library version in project</button>}
-          <button className="primary" disabled={busy} onClick={saveToLibrary}>{review.inLibrary ? "Use project version in library" : "Save to library"}</button>
-        </div>
-      </section>
-    </div>
+    </Dialog>
   );
 }

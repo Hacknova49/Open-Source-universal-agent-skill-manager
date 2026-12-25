@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Universal Agent Skill Manager</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#23264f"/><stop offset="1" stop-color="#0b0c1c"/></linearGradient>
+    <linearGradient id="left" gradientUnits="userSpaceOnUse" x1="140" y1="130" x2="330" y2="400"><stop stop-color="#5cc8ff"/><stop offset="1" stop-color="#1769ff"/></linearGradient>
+    <linearGradient id="right" gradientUnits="userSpaceOnUse" x1="370" y1="130" x2="230" y2="400"><stop stop-color="#c79bff"/><stop offset="1" stop-color="#6a43f5"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#tile)"/>
+  <g fill="none" stroke-width="78" stroke-linecap="round">
+    <path d="M142 152v108a114 114 0 0 0 194 81" stroke="url(#left)"/>
+    <path d="M370 152v108a114 114 0 0 1-128 113" stroke="#14162f" stroke-width="112" stroke-linecap="butt"/>
+    <path d="M370 152v108a114 114 0 0 1-128 113" stroke="url(#right)"/>
+  </g>
+  <path d="M256 104q9 73 78 82-69 9-78 82-9-73-78-82 69-9 78-82Z" fill="#fff"/>
+</svg>

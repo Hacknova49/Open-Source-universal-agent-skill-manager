@@ -1,6 +1,9 @@
 import { formatBytes } from "../../utils/format";
 import type { ViewProps } from "../../hooks/useUasm";
 import type { GlobalSwitchAgent } from "../../types";
+import { AgentLogo } from "../ui/AgentLogo";
+import { Dialog } from "../ui/Dialog";
+import { Hint } from "../ui/Hint";
 
 const ACTIONS: Record<string, string> = {
   add: "New",
@@ -39,50 +42,53 @@ export function GlobalSwitchDialog({ app }: ViewProps) {
   const set = (change: Partial<typeof options>) => setGlobalSwitchOptions((current) => ({ ...current, ...change }));
 
   return (
-    <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <section className="dialog wide-dialog" role="dialog" aria-modal="true" aria-label="Connect to the global directory">
-        <div className="dialog-head"><div><p className="eyebrow">GLOBAL DIRECTORY</p><h2>Keep every skill in one place</h2></div><button onClick={close}>×</button></div>
-        <p>Agents only search their own skill folder. UASM turns that folder into a link to the agent's folder inside your library, so each skill is stored once and every agent still finds it. New skills then reach connected agents automatically.</p>
-        <div className="switch-agents">
-          {globalSwitch.agents.map((agent) => (
-            <details key={agent.agentId} className={agent.blocked ? "blocked" : ""}>
-              <summary>
-                <span><strong>{agent.agentName}</strong><small>{agent.blocked ? `Cannot be connected: ${agent.blocked}` : summary(agent)}</small></span>
-              </summary>
-              <div className="switch-paths" title={`${agent.ownPath} → ${agent.viewPath}`}>{agent.ownPath} <b>→</b> {agent.viewPath}</div>
-              {agent.skills.map((skill) => (
-                <div className="switch-skill" key={skill.folder}>
-                  <span>{skill.name}</span>
-                  <small>{formatBytes(skill.bytes)}</small>
-                  <span className={`tag switch-${skill.action}`}>{ACTIONS[skill.action] ?? skill.action}</span>
-                </div>
-              ))}
-              {agent.otherEntries > 0 && <p className="switch-note">{agent.otherEntries} other {agent.otherEntries === 1 ? "item stays" : "items stay"} in the agent's folder unchanged.</p>}
-            </details>
-          ))}
-        </div>
-        <div className="switch-options">
-          <label>
-            <input type="checkbox" checked={options.importSkills} onChange={(event) => set({ importSkills: event.target.checked })} />
-            <span><strong>Copy the agents' current skills to the global directory</strong><small>A skill that is already there is replaced. The replaced version is kept in the library's Backups folder.</small></span>
-          </label>
-          <label>
-            <input type="checkbox" checked={options.shareAll} onChange={(event) => set({ shareAll: event.target.checked })} />
-            <span><strong>Share every skill with every connected agent</strong><small>Turn off to let each agent keep only the skills it has now. You can change single skills later in Capabilities.</small></span>
-          </label>
-          <label className={options.importSkills ? "" : "disabled"}>
-            <input type="checkbox" checked={options.keepBackup || !options.importSkills} disabled={!options.importSkills} onChange={(event) => set({ keepBackup: event.target.checked })} />
-            <span><strong>Keep a backup of the original folders{originalBytes > 0 ? ` (${formatBytes(originalBytes)})` : ""}</strong><small>{options.importSkills ? "Turn off to delete the original folders once every skill is safely in the library." : "The original folders are always kept when their skills are not copied."}</small></span>
-          </label>
-        </div>
-        {globalSwitch.duplicateBytes > 0 && <p className="switch-note">{formatBytes(globalSwitch.duplicateBytes)} of these skills are copies of skills the library already has.</p>}
-        <div className="dialog-actions">
-          <button className="secondary" onClick={close}>Cancel</button>
-          <button className="primary" onClick={runGlobalSwitch} disabled={busy !== "" || ready.length === 0}>
-            Connect {ready.length} {ready.length === 1 ? "agent" : "agents"}
-          </button>
-        </div>
-      </section>
-    </div>
+    <Dialog
+      label="Connect to the global directory"
+      title="Keep every skill in one place"
+      size="medium"
+      onClose={close}
+      footer={<>
+        <button type="button" className="secondary" onClick={close}>Cancel</button>
+        <button type="button" className="primary" onClick={runGlobalSwitch} disabled={busy !== "" || ready.length === 0}>
+          Connect {ready.length} {ready.length === 1 ? "agent" : "agents"}
+        </button>
+      </>}
+    >
+      <div className="value">Each agent's skill folder becomes a link into your library. <Hint label="connecting">Agents only search their own skill folder. UASM turns that folder into a link to the agent's folder inside your library, so each skill is stored once and every agent still finds it. New skills then reach connected agents automatically.</Hint></div>
+      <div className="choices">
+        {globalSwitch.agents.map((agent) => (
+          <details key={agent.agentId} className={agent.blocked ? "switch-agent disabled" : "switch-agent"}>
+            <summary>
+              <AgentLogo agent={{ id: agent.agentId, name: agent.agentName }} />
+              <span><strong>{agent.agentName}</strong><small>{agent.blocked ? `Cannot be connected: ${agent.blocked}` : summary(agent)}</small></span>
+            </summary>
+            <div className="path">{agent.ownPath} <b>→</b> {agent.viewPath}</div>
+            {agent.skills.map((skill) => (
+              <div className="switch-skill" key={skill.folder}>
+                <span>{skill.name}</span>
+                <small>{formatBytes(skill.bytes)}</small>
+                <span className={`tag switch-${skill.action}`}>{ACTIONS[skill.action] ?? skill.action}</span>
+              </div>
+            ))}
+            {agent.otherEntries > 0 && <small>{agent.otherEntries} other {agent.otherEntries === 1 ? "item stays" : "items stay"} in the agent's folder unchanged.</small>}
+          </details>
+        ))}
+      </div>
+      <div className="options">
+        <label>
+          <input type="checkbox" checked={options.importSkills} onChange={(event) => set({ importSkills: event.target.checked })} />
+          <span><strong>Copy the agents' current skills to the global directory</strong><small>A skill that is already there is replaced. The replaced version is kept in the library's Backups folder.</small></span>
+        </label>
+        <label>
+          <input type="checkbox" checked={options.shareAll} onChange={(event) => set({ shareAll: event.target.checked })} />
+          <span><strong>Share every skill with every connected agent</strong><small>Turn off to let each agent keep only the skills it has now. You can change single skills later in Capabilities.</small></span>
+        </label>
+        <label className={options.importSkills ? "" : "disabled"}>
+          <input type="checkbox" checked={options.keepBackup || !options.importSkills} disabled={!options.importSkills} onChange={(event) => set({ keepBackup: event.target.checked })} />
+          <span><strong>Keep a backup of the original folders{originalBytes > 0 ? ` (${formatBytes(originalBytes)})` : ""}</strong><small>{options.importSkills ? "Turn off to delete the original folders once every skill is safely in the library." : "The original folders are always kept when their skills are not copied."}</small></span>
+        </label>
+      </div>
+      {globalSwitch.duplicateBytes > 0 && <p className="footnote">{formatBytes(globalSwitch.duplicateBytes)} of these skills are copies of skills the library already has.</p>}
+    </Dialog>
   );
 }

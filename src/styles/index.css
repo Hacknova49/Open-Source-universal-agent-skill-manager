@@ -1,0 +1,6 @@
+@import "@fontsource-variable/inter/wght.css";
+@import "./tokens.css";
+@import "./controls.css";
+@import "./shell.css";
+@import "./views.css";
+@import "./dialogs.css";

@@ -1,46 +1,47 @@
 import { formatBytes } from "../../utils/format";
 import type { useCli } from "../../hooks/useCli";
 import type { ViewProps } from "../../hooks/useUasm";
+import { useTheme } from "../../hooks/useTheme";
 import { CliCard } from "../CliCard";
+import { Hint } from "../ui/Hint";
+import { Segmented, Switch } from "../ui/controls";
 
 export function SettingsView({ app, state, cli }: ViewProps & { cli: ReturnType<typeof useCli> }) {
-  const { busy, chooseStorage, createBackup, restoreBackup, setAutoConnect, setStartAtLogin, startAtLogin } = app;
+  const { chooseStorage, createBackup, restoreBackup, setAutoConnect, setStartAtLogin, startAtLogin } = app;
+  const busy = Boolean(app.busy);
+  const { setTheme, theme } = useTheme();
 
   return (
-    <div className="settings-grid">
-      <section className="panel settings-card">
-        <div className="panel-heading"><h2>Central storage</h2></div>
-        <div className="settings-body">
-          <p>UASM stores the managed skill library, the folders of connected agents and local backups in this location.</p>
-          <div className="settings-path">{state.storagePath}</div>
-          <div className="storage-summary">Storage used <strong>{formatBytes(state.storageSizeBytes)}</strong></div>
-          <button className="secondary wide" onClick={chooseStorage}>Move library to another directory</button>
+    <div className="stack narrow">
+      <section className="panel">
+        <div className="panel-heading"><h2>Library</h2><Hint label="the library">UASM stores the managed skill library, the folders of connected agents and local backups in this location.</Hint></div>
+        <div className="rows">
+          <div className="row"><span className="row-text"><strong>{state.storagePath}</strong><small>{formatBytes(state.storageSizeBytes)} used</small></span><button type="button" className="secondary" onClick={chooseStorage} disabled={busy}>Move library...</button></div>
         </div>
       </section>
-      <section className="panel settings-card">
-        <div className="panel-heading"><h2>Automatic connection</h2></div>
-        <div className="settings-body">
-          <p>UASM connects every installed agent to the global directory, also agents you install later, and moves skills from the shared <code>~/.agents/skills</code> folder into the library. Originals are kept in Backups. Agents you disconnect stay disconnected.</p>
-          <div className="storage-summary">Status <strong>{state.autoConnect ? "On" : "Off"}</strong></div>
-          <button className={state.autoConnect ? "secondary wide" : "primary wide"} onClick={() => setAutoConnect(!state.autoConnect)} disabled={Boolean(busy)}>{state.autoConnect ? "Turn off" : "Turn on and connect all agents"}</button>
+      <section className="panel">
+        <div className="panel-heading"><h2>General</h2></div>
+        <div className="rows">
+          <div className="row">
+            <span className="row-text"><strong>Appearance</strong></span>
+            <Segmented label="Appearance" value={theme} onChange={setTheme} options={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
+          </div>
+          <div className="row">
+            <span className="row-text"><strong>Connect agents automatically</strong><small>Includes agents you install later.</small></span>
+            <Hint label="automatic connection">UASM connects every installed agent to the global directory and moves skills from the shared <code>~/.agents/skills</code> folder into the library. Originals are kept in Backups. Agents you disconnect stay disconnected.</Hint>
+            <Switch label="Connect agents automatically" checked={state.autoConnect} disabled={busy} onChange={setAutoConnect} />
+          </div>
+          <div className="row">
+            <span className="row-text"><strong>Start at sign-in</strong><small>{startAtLogin === null ? "Available in the installed version." : "Runs hidden in the tray."}</small></span>
+            <Switch label="Start at sign-in" checked={startAtLogin ?? false} disabled={busy || startAtLogin === null} onChange={setStartAtLogin} />
+          </div>
         </div>
       </section>
-      <section className="panel settings-card">
-        <div className="panel-heading"><h2>Start at sign-in</h2></div>
-        <div className="settings-body">
-          <p>Agents are only kept in step while UASM runs. It can start hidden in the tray when you sign in to your computer.</p>
-          {startAtLogin === null ? <p>Available in the installed version of UASM.</p> : <>
-            <div className="storage-summary">Status <strong>{startAtLogin ? "On" : "Off"}</strong></div>
-            <button className={startAtLogin ? "secondary wide" : "primary wide"} onClick={() => setStartAtLogin(!startAtLogin)} disabled={Boolean(busy)}>{startAtLogin ? "Do not start at sign-in" : "Start at sign-in"}</button>
-          </>}
-        </div>
-      </section>
-      <section className="panel settings-card">
+      <section className="panel">
         <div className="panel-heading"><h2>Backup and restore</h2></div>
-        <div className="settings-body">
-          <p>Backups contain copies of managed skill folders. Restore adds missing skills and leaves existing folders unchanged.</p>
-          <button className="primary wide" onClick={createBackup} disabled={Boolean(busy)}>Create skill backup</button>
-          <button className="secondary wide" onClick={restoreBackup} disabled={Boolean(busy)}>Restore from backup folder</button>
+        <div className="rows">
+          <div className="row"><span className="row-text"><strong>Back up skills</strong></span><button type="button" className="secondary" onClick={createBackup} disabled={busy}>Create backup</button></div>
+          <div className="row"><span className="row-text"><strong>Restore skills</strong><small>Adds missing skills only.</small></span><button type="button" className="secondary" onClick={restoreBackup} disabled={busy}>Restore...</button></div>
         </div>
       </section>
       <CliCard part={cli} app={app} state={state} />

@@ -2,6 +2,7 @@ import type { useCli } from "../hooks/useCli";
 import type { Uasm } from "../hooks/useUasm";
 import type { AppState } from "../types";
 import type { CliStatus } from "../types/cli";
+import { Hint } from "./ui/Hint";
 
 const skillStates: Record<CliStatus["skill"], string> = {
   missing: "Not added",
@@ -18,21 +19,22 @@ export function CliCard({ part, app, state }: Props) {
   const canAdd = status?.exists && (status.skill === "missing" || status.skill === "outdated");
 
   return (
-    <section className="panel settings-card">
-      <div className="panel-heading"><h2>Command-line tool</h2></div>
-      <div className="settings-body">
-        <p>Lets coding agents and scripts find, install and switch skills through UASM, with the same inspection as here.</p>
-        {status && !status.exists && <p>The command-line tool is missing from this copy of UASM.</p>}
+    <section className="panel">
+      <div className="panel-heading"><h2>Command-line tool</h2><Hint label="the command-line tool">Lets coding agents and scripts find, install and switch skills through UASM, with the same inspection as here.</Hint></div>
+      <div className="rows">
+        {status && !status.exists && <p className="row warning-text">The command-line tool is missing from this copy of UASM.</p>}
         {status?.exists && <>
-          <div className="settings-path">{status.path}</div>
-          <button className="secondary wide" aria-label="Copy the path of the command-line tool" onClick={copyPath}>Copy path</button>
-          <div className="storage-summary">Skill for agents <strong>{skillStates[status.skill]}</strong></div>
+          <div className="row" title={status.path}><span className="row-text">Path</span><button type="button" className="secondary" aria-label="Copy the path of the command-line tool" onClick={copyPath}>Copy path</button></div>
+          <div className="row">
+            <span className="row-text">Skill for agents</span>
+            <span className="value">{skillStates[status.skill]}</span>
+            {canAdd && (
+              <button type="button" className="secondary" onClick={addSkill} disabled={Boolean(app.busy) || !state.initialized}>
+                {status.skill === "outdated" ? "Update the skill for my agents" : "Add the skill for my agents"}
+              </button>
+            )}
+          </div>
         </>}
-        {canAdd && (
-          <button className="primary wide" onClick={addSkill} disabled={Boolean(app.busy) || !state.initialized}>
-            {status?.skill === "outdated" ? "Update the skill for my agents" : "Add the skill for my agents"}
-          </button>
-        )}
       </div>
     </section>
   );

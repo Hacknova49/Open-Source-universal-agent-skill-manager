@@ -1,43 +1,126 @@
-# Universal Agent Skill Manager
+<h1 align="center">
+  <img src="docs/images/logo.png" alt="UASM: Universal Agent Skill Manager" width="400">
+</h1>
 
-Universal Agent Skill Manager (UASM) is a local-first Windows desktop application for managing reusable skills across multiple AI coding agents.
+<p align="center">
+  <strong>One skill library for all your AI coding agents.</strong><br>
+  A local-first Windows app to find, check, organize and share skills across agents, without copying files by hand.
+</p>
 
-UASM provides one central skill library, making it easier to discover, organize, import, export, and distribute skills without manually copying files between agent directories.
+<p align="center">
+  <a href="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Hacknova49/Open-Source-universal-agent-skill-manager?style=flat&logo=github&color=0071e3"></a>
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0071e3">
+  <a href="#supported-agents"><img alt="Agents: 24" src="https://img.shields.io/badge/agents-24-0071e3"></a>
+  <a href="https://tauri.app"><img alt="Built with Tauri 2" src="https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white"></a>
+  <a href="https://www.rust-lang.org"><img alt="Backend: Rust" src="https://img.shields.io/badge/Rust-backend-b7410e?logo=rust&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#supported-agents">Supported agents</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#first-steps">First steps</a> ·
+  <a href="#command-line-tool">Command line</a> ·
+  <a href="#privacy-and-storage">Privacy</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
+    <img src="docs/images/dashboard-light.png" alt="The UASM dashboard with the number of skills, the connected agents and recent skills">
+  </picture>
+</p>
+
+## What it does
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/skills.png" alt="The Skill Explorer with eight skills as cards">
+      <h3><a href="#importing-skills">One library</a></h3>
+      <p>Search, tag, edit and export every skill in one place, then invoke it from any agent.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/capabilities.png" alt="A table of skills and agents with a switch in each cell">
+      <h3><a href="#the-global-directory">A switch for every agent</a></h3>
+      <p>Turn each skill on or off per agent. The files are stored only once.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/marketplace.png" alt="Search results from the marketplace and the list of sources">
+      <h3><a href="#marketplace">Marketplace and GitHub</a></h3>
+      <p>Find skills on skills.sh or preview any GitHub repository, then keep them up to date.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/security.png" alt="A security report with two findings in a high-risk skill">
+      <h3><a href="#skill-sources-and-security-inspection">Inspected before you install</a></h3>
+      <p>Static checks flag risky commands, hidden code and known vulnerabilities. Skill files are never run.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/health.png" alt="Estimated tokens per message for each agent and the heaviest skills">
+      <h3><a href="#skill-health-and-editing">Skill health</a></h3>
+      <p>See what your skills cost in tokens per message, which ones overlap, and what to improve.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/presets.png" alt="Two presets with a switch for each agent">
+      <h3><a href="#presets">Presets</a></h3>
+      <p>Group skills for a kind of work and switch the whole group on or off for an agent.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/projects.png" alt="A project with its skills, team list and suggestions">
+      <h3><a href="#project-skills">Project skills</a></h3>
+      <p>Compare the skills in a repository with your library and share a skill list with your team.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/backup.png" alt="A connected backup repository and two skills that need a decision">
+      <h3><a href="#git-backup-and-several-computers">Git backup</a></h3>
+      <p>Back up to your own private repository and keep several computers in step.</p>
+    </td>
+  </tr>
+</table>
+
+It also manages [MCP servers and their secrets](#mcp-configuration-and-capabilities), opens skills with [global shortcuts](#invocation-and-shortcuts), and has a [command-line tool](#command-line-tool) that agents can use themselves. The screenshots show sample data.
 
 ## Supported agents
 
-UASM can detect and configure the following coding agents on Windows:
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/agents-dark.png">
+    <img src="docs/images/agents-light.png" alt="The 24 supported coding agents, listed below">
+  </picture>
+</p>
 
-- OpenAI Codex
-- Claude Code
-- Cursor
-- Windsurf
-- Gemini CLI
-- GitHub Copilot
-- Cline
-- Continue
-- Goose
-- OpenCode
-- Antigravity
-- Qwen Code
-- Kiro
-- TRAE
-- Roo Code
-- Kilo Code
-- Factory Droid
-- OpenClaw
-- Augment
-- Junie
-- CodeBuddy
-- iFlow CLI
-- Grok Build CLI
-- Amp
+<details>
+<summary>The list as text</summary>
 
-An agent counts as installed when UASM finds its command, application, or editor extension. GitHub Copilot is built into VS Code, so it counts when VS Code is installed and `~/.copilot` exists. Settings folders left behind by an uninstalled agent are ignored. If the result is wrong, use **Mark as installed** or **Hide** in **Coding Agents**.
+OpenAI Codex, Claude Code, Cursor, Windsurf, Gemini CLI, GitHub Copilot, Cline, Continue, Goose, OpenCode, Antigravity, Qwen Code, Kiro, TRAE, Roo Code, Kilo Code, Factory Droid, OpenClaw, Augment, Junie, CodeBuddy, iFlow CLI, Grok Build CLI, Amp.
+
+</details>
+
+An agent counts as installed when UASM finds its command, application, or editor extension. GitHub Copilot is built into VS Code, so it counts when VS Code is installed and `~/.copilot` exists. Settings folders left behind by an uninstalled agent are ignored. If the result is wrong, use **Mark as installed** or **Not installed? Hide** in **Coding Agents**.
 
 You can also register another coding agent by selecting its skill directory. UASM can manage integrations in that directory, but custom agents do not have a verified native invocation adapter; the launcher uses the same review-and-paste prompt flow. Remove a registered agent from its card in **Coding Agents**; its files are left unchanged.
 
-## Getting started
+## Install
+
+There is no ready-made installer yet, so build UASM from source. Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/), then run:
+
+```powershell
+git clone https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager.git
+cd Open-Source-universal-agent-skill-manager
+npm install
+npm run tauri build
+```
+
+The installer is written to `src-tauri/target/release/bundle/nsis`. To only try the app, run `npm run tauri dev` instead of the last command.
+
+## First steps
 
 1. Open Universal Agent Skill Manager.
 2. Choose a folder for your skill library, the global directory. UASM finds the installed agents, moves their skills there, and connects them. Nothing else is needed.
@@ -50,7 +133,7 @@ You can also register another coding agent by selecting its skill directory. UAS
 
 A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata and inspects the skill locally before installation.
 
-The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Use **View metadata** to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
+The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Choose **View details** in the menu (•••) of a skill to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
 
 GitHub repository and ZIP imports are staged for review before installation. A GitHub link to a branch or folder (`/tree/branch/folder`) previews only that part of the repository. ZIP archives can be selected locally or downloaded from HTTPS URLs and are subject to compressed-size, extracted-size, per-file, and file-count limits. Remote hosts and redirect destinations are checked against private and local network addresses.
 
@@ -58,7 +141,7 @@ Private GitHub repositories can be previewed by saving a personal access token w
 
 When central skill storage is configured, UASM watches it for external file changes and refreshes the displayed library automatically.
 
-Use **Edit category** on a skill card to assign a custom category without changing the skill files. Use **Tags** to give a skill your own tags, and search for `#tag` to list the skills that have it. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
+The same menu has **Edit category** to assign a custom category without changing the skill files. Use **Edit tags** to give a skill your own tags, and search for `#tag` to list the skills that have it. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 
 Press `Ctrl+K` anywhere in the window to jump to a page, a skill, or an action by typing part of its name. The dashboard lists the most recent changes UASM made; this log stays on your computer.
 
@@ -84,7 +167,7 @@ A preset is a named group of skills. Select skills in the Skill Explorer and use
 - **Duplicates and overlap:** it finds skills with the same files, skills with the same name, and skills that seem to do the same job, with the words they share. This is only advice; nothing is removed until you choose **Remove**.
 - **Quality:** each skill gets a score from 0 to 100 and a list of what to improve, such as a missing description, very long instructions, or links to files that do not exist. The score checks how `SKILL.md` is written. It does not prove that the skill works.
 
-**+ New skill** creates a skill from a short form and opens it for editing. **Edit** changes a skill's `SKILL.md` in the app. Each save keeps the old version in `Backups`, inspects the skill again, and gives the new version to connected agents. If another program changed the file after you opened it, UASM does not overwrite it. Files over 1 MB must be edited in another program.
+**New skill** creates a skill from a short form and opens it for editing. **Edit** changes a skill's `SKILL.md` in the app. Each save keeps the old version in `Backups`, inspects the skill again, and gives the new version to connected agents. If another program changed the file after you opened it, UASM does not overwrite it. Files over 1 MB must be edited in another program.
 
 ## Project skills
 

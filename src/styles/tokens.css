@@ -1,0 +1,60 @@
+/* Design tokens. Text colours are chosen for WCAG AA contrast (4.5:1) in both appearances. */
+:root {
+  --window: #f5f5f7; --sidebar: #e8e8ed; --surface: #ffffff; --raised: #ffffff; --thumb: #ffffff;
+  --fill: rgba(0, 0, 0, .045); --fill-strong: rgba(0, 0, 0, .09); --track: #d9d9de;
+  --separator: rgba(0, 0, 0, .09); --border: rgba(0, 0, 0, .14);
+  --text: #1d1d1f; --muted: #5e5e65; --tag-text: #5e5e65;
+  --accent: #0071e3; --accent-hover: #0066cf; --accent-text: #0060c0; --accent-soft: rgba(0, 113, 227, .1);
+  --green: #18692f; --green-soft: rgba(52, 199, 89, .16); --green-solid: #34c759;
+  --red: #b8190f; --red-soft: rgba(255, 59, 48, .11);
+  --amber: #7d4b00; --amber-soft: rgba(255, 159, 10, .17); --amber-solid: #ff9f0a;
+  --glass: rgba(245, 245, 247, .78); --glass-raised: rgba(250, 250, 252, .86); --scrim: rgba(0, 0, 0, .26);
+  --shadow-control: 0 0 0 .5px rgba(0, 0, 0, .16), 0 1px 1.5px rgba(0, 0, 0, .1);
+  --shadow-card: 0 0 0 .5px rgba(0, 0, 0, .09), 0 1px 2px rgba(0, 0, 0, .035);
+  --shadow-float: 0 0 0 .5px rgba(0, 0, 0, .18), 0 10px 32px rgba(0, 0, 0, .18);
+  --shadow-sheet: 0 0 0 .5px rgba(0, 0, 0, .2), 0 26px 80px rgba(0, 0, 0, .32);
+
+  --radius-control: 7px; --radius-card: 12px; --radius-sheet: 16px;
+  --toolbar: 56px;
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --spring: linear(0, .009, .035 2.1%, .141 4.4%, .723 12.9%, .938 16.7%, 1.017 19.4%, 1.067 22.5%, 1.089 26%, 1.085 30.2%, 1.02 43.6%, 1.001 52.2%, .994 62%, 1);
+  --font: "Inter Variable", -apple-system, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --mono: "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  color-scheme: light dark;
+  color: var(--text);
+  background: light-dark(#f5f5f7, #1c1c1e); /* until the theme is known */
+  font: 400 13px/1.45 var(--font);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* hooks/useTheme.ts sets data-theme from the setting, or from Windows. */
+:root[data-theme="light"] { color-scheme: light; background: var(--window); }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  background: var(--window);
+  --window: #1c1c1e; --sidebar: #28282b; --surface: #2a2a2d; --raised: #3a3a3e; --thumb: #636369;
+  --fill: rgba(255, 255, 255, .06); --fill-strong: rgba(255, 255, 255, .12); --track: #4a4a4f;
+  --separator: rgba(255, 255, 255, .09); --border: rgba(255, 255, 255, .16);
+  --text: #f5f5f7; --muted: #aeaeb5; --tag-text: #c8c8ce;
+  --accent-hover: #1a7de0; --accent-text: #74b9ff; --accent-soft: rgba(10, 132, 255, .2);
+  --green: #6cdc87; --green-soft: rgba(48, 209, 88, .17); --green-solid: #30d158;
+  --red: #ff9a93; --red-soft: rgba(255, 69, 58, .18);
+  --amber: #ffc56b; --amber-soft: rgba(255, 159, 10, .17);
+  --glass: rgba(28, 28, 30, .74); --glass-raised: rgba(50, 50, 54, .86); --scrim: rgba(0, 0, 0, .5);
+  --shadow-control: 0 0 0 .5px rgba(255, 255, 255, .1), 0 1px 1.5px rgba(0, 0, 0, .3);
+  --shadow-card: 0 0 0 .5px rgba(255, 255, 255, .09);
+  --shadow-float: 0 0 0 .5px rgba(255, 255, 255, .16), 0 12px 36px rgba(0, 0, 0, .5);
+  --shadow-sheet: 0 0 0 .5px rgba(255, 255, 255, .18), 0 26px 80px rgba(0, 0, 0, .6);
+}
+
+/* Follows Windows Settings > Personalization > Colors > Transparency effects. */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme] { --glass: var(--window); --glass-raised: var(--surface); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  .spinner i { animation-duration: 1.6s !important; }
+}

@@ -99,7 +99,7 @@ it("keeps unsaved text when a save is refused or closing is not confirmed", asyn
 it("creates a skill from the form and opens it", async () => {
   answers.create_skill = { ...opened, skillId: "c", skillName: "release-notes", text: "created" };
   render(<Wrapper />);
-  fireEvent.click(await screen.findByText("+ New skill"));
+  fireEvent.click(await screen.findByText("New skill"));
   const form = within(screen.getByRole("dialog", { name: "New skill" }));
   const type = (label: RegExp, value: string) => fireEvent.change(form.getByLabelText(label), { target: { value } });
   type(/^Name/, "Release notes");

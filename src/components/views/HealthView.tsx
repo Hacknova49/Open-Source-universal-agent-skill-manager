@@ -1,14 +1,18 @@
 import { useState } from "react";
-import "../../styles/health.css";
+import { Plus } from "lucide-react";
 import type { AppState, Skill } from "../../types";
 import type { SkillOverlap } from "../../types/health";
 import type { useHealth } from "../../hooks/useHealth";
 import type { Uasm } from "../../hooks/useUasm";
+import { AgentLogo } from "../ui/AgentLogo";
+import { Dialog } from "../ui/Dialog";
+import { Hint } from "../ui/Hint";
+import { Alert, SearchField } from "../ui/controls";
 
 type Props = { part: ReturnType<typeof useHealth>; app: Uasm; state: AppState };
 
-const HEAVIEST = 10;
-const SHOWN = 25;
+const HEAVIEST = 5;
+const SHOWN = 8;
 
 /** Token counts are estimates, so they always carry a "~". */
 const tokens = (count: number) => `~${count >= 1000 ? `${(count / 1000).toFixed(1)}k` : count}`;
@@ -45,9 +49,9 @@ export function HealthView({ part, app, state }: Props) {
 
   return (
     <>
-      <div className="health-toolbar">
-        <p>These checks run on this computer. Nothing is sent anywhere.</p>
-        <button className="primary" disabled={Boolean(busy)} onClick={startNewSkill}>+ New skill</button>
+      <div className="toolbar spread">
+        <p>Checked on this computer only.</p>
+        <button type="button" className="primary" disabled={Boolean(busy)} onClick={startNewSkill}><Plus aria-hidden />New skill</button>
       </div>
 
       {!report ? (
@@ -55,92 +59,87 @@ export function HealthView({ part, app, state }: Props) {
       ) : report.skills.length === 0 ? (
         <div className="empty large"><strong>No skills yet</strong><p>Create your first skill, or import one from Skills or Sources.</p></div>
       ) : (
-        <div className="health-sections">
+        <div className="stack">
           <section className="panel">
-            <div className="panel-heading"><h2>Context cost</h2></div>
-            <div className="settings-body">
-              <p>An agent reads the name and description of every skill that is turned on with each message, even if it never uses the skill. It reads the instructions only when it uses the skill. All numbers are estimates.</p>
+            <div className="panel-heading"><h2>Context cost</h2><Hint label="context cost">An agent reads the name and description of every skill that is turned on with each message, even if it never uses the skill. It reads the instructions only when it uses the skill. All numbers are estimates. A skill that is turned off stays in the library; turn it on again in Capabilities.</Hint></div>
+            <div className="rows"><div className="group">
               {!agent ? (
-                <div className="global-directory-notice calm health-notice">
-                  <span>No agent is connected to the global directory yet, so there is no cost to show per agent.</span>
-                  <button className="secondary" onClick={() => setView("agents")}>Open Agents</button>
+                <div className="notice">
+                  <span>Connect an agent to see its cost.</span>
+                  <button type="button" className="secondary" onClick={() => setView("agents")}>Open Agents</button>
                 </div>
               ) : (
                 <>
                   <div className="health-agents">
                     {report.agents.map((cost) => (
-                      <button key={cost.agentId} className={cost.agentId === agent.id ? "health-agent active" : "health-agent"} aria-pressed={cost.agentId === agent.id} onClick={() => setAgentId(cost.agentId)}>
+                      <button type="button" key={cost.agentId} className="health-agent" title={`${count(cost.skills, "skill")}, ${tokens(cost.bodyTokens)} tokens in all instructions`} aria-pressed={cost.agentId === agent.id} onClick={() => setAgentId(cost.agentId)}>
+                        <AgentLogo agent={{ id: cost.agentId, name: cost.agentName }} />
                         <span>{cost.agentName}</span>
                         <strong>{tokens(cost.residentTokens)} tokens</strong>
-                        <small>with each message, from {count(cost.skills, "skill")}</small>
-                        <small>{tokens(cost.bodyTokens)} in all instructions</small>
+                        <small>per message</small>
                       </button>
                     ))}
                   </div>
                   {heaviest.length === 0 ? <p>No skill is turned on for {agent.name}.</p> : (
                     <div>
-                      <h3 className="health-subheading">Heaviest for {agent.name}</h3>
+                      <h3>Heaviest skills</h3>
                       {heaviest.map((item) => {
                         const skill = find(item.skillId);
                         return (
-                          <div className="health-row" key={item.skillId}>
-                            <span className="health-name"><strong>{item.skillName}</strong><small>{tokens(item.residentTokens)} tokens with each message, {tokens(item.bodyTokens)} when used</small></span>
-                            {skill && <button className="text-button directory-option" aria-label={`Turn off ${item.skillName} for ${agent.name}`} disabled={Boolean(busy)} onClick={() => setGlobalSkill(skill, agent, false)}>Turn off for {agent.name}</button>}
+                          <div className="row" key={item.skillId}>
+                            <span className="row-text"><strong>{item.skillName}</strong></span>
+                            <span className="value" title={`${tokens(item.bodyTokens)} tokens when used`}>{tokens(item.residentTokens)}</span>
+                            {skill && <button type="button" className="link-button" aria-label={`Turn off ${item.skillName} for ${agent.name}`} disabled={Boolean(busy)} onClick={() => setGlobalSkill(skill, agent, false)}>Turn off</button>}
                           </div>
                         );
                       })}
-                      <p>A skill that is turned off stays in the library. Turn it on again in Capabilities.</p>
                     </div>
                   )}
                 </>
               )}
-            </div>
+            </div></div>
           </section>
 
           <section className="panel">
             <div className="panel-heading"><h2>Duplicates and overlap</h2></div>
-            <div className="settings-body">
+            <div className="rows"><div className="group">
               {report.overlaps.length === 0 ? <p>No skills repeat each other.</p> : report.overlaps.map((overlap) => (
-                <article className="staged-item" key={`${overlap.kind}-${overlap.skillIds.join("-")}`}>
-                  <div className="staged-heading"><strong>{OVERLAPS[overlap.kind].title}</strong></div>
+                <article className="review" key={`${overlap.kind}-${overlap.skillIds.join("-")}`}>
+                  <strong>{OVERLAPS[overlap.kind].title}</strong>
                   <p>{OVERLAPS[overlap.kind].detail}</p>
                   {overlap.sharedWords.length > 0 && <p>Both use these words: {overlap.sharedWords.join(", ")}.</p>}
                   {overlap.skillIds.map(find).filter((skill): skill is Skill => skill !== undefined).map((skill) => (
-                    <div className="health-row" key={skill.id}>
-                      <span className="health-name"><strong>{skill.name}</strong><small>{skill.path}</small></span>
-                      <button className="text-button directory-option" aria-label={`Open ${skill.name} at ${skill.path}`} disabled={Boolean(busy)} onClick={() => openEditor(skill.id, skill.name)}>Open</button>
-                      <button className="text-button" aria-label={`Remove ${skill.name} at ${skill.path}`} disabled={Boolean(busy)} onClick={() => removeSkill(skill)}>Remove</button>
+                    <div className="row top" key={skill.id}>
+                      <span className="row-text"><strong>{skill.name}</strong><small>{skill.path}</small></span>
+                      <button type="button" className="link-button" aria-label={`Open ${skill.name} at ${skill.path}`} disabled={Boolean(busy)} onClick={() => openEditor(skill.id, skill.name)}>Open</button>
+                      <button type="button" className="link-button danger" aria-label={`Remove ${skill.name} at ${skill.path}`} disabled={Boolean(busy)} onClick={() => removeSkill(skill)}>Remove</button>
                     </div>
                   ))}
                 </article>
               ))}
-            </div>
+            </div></div>
           </section>
 
           <section className="panel">
-            <div className="panel-heading"><h2>Quality</h2></div>
-            <div className="settings-body">
-              <p>The score checks how SKILL.md is written. It does not prove that the skill works.</p>
-              <input className="health-filter" aria-label="Filter skills" placeholder="Filter skills..." value={filter} onChange={(event) => setFilter(event.target.value)} />
-              <div>
+            <div className="panel-heading"><h2>Quality</h2><Hint label="the score">The score checks how SKILL.md is written. It does not prove that the skill works.</Hint><SearchField aria-label="Filter skills" placeholder="Filter skills" value={filter} onChange={(event) => setFilter(event.target.value)} /></div>
+            <div className="rows">
                 {listed.map((item) => (
-                  <div className="health-row" key={item.skillId}>
-                    <span className={`tag health-grade risk-${gradeRisk[item.grade]}`}>{item.grade} · {item.score}</span>
-                    <div className="health-name">
+                  <div className="row top" key={item.skillId}>
+                    <span className={`tag grade risk-${gradeRisk[item.grade]}`}>{item.grade} · {item.score}</span>
+                    <div className="row-text">
                       <strong>{item.skillName}</strong>
-                      {item.advice.length === 0 ? <small>Nothing to improve</small> : (
+                      {item.advice.length > 0 && (
                         <details>
                           <summary aria-label={`Advice for ${item.skillName}`}>{count(item.advice.length, "thing")} to improve</summary>
                           <ul>{item.advice.map((advice) => <li key={advice.text}>{advice.text} <small>(-{advice.points})</small></li>)}</ul>
                         </details>
                       )}
                     </div>
-                    <button className="text-button directory-option" aria-label={`Edit ${item.skillName}`} disabled={Boolean(busy)} onClick={() => openEditor(item.skillId, item.skillName)}>Edit</button>
+                    <button type="button" className="link-button" aria-label={`Edit ${item.skillName}`} disabled={Boolean(busy)} onClick={() => openEditor(item.skillId, item.skillName)}>Edit</button>
                   </div>
                 ))}
-                {matching.length === 0 && <p>No skill matches.</p>}
-              </div>
-              {matching.length > listed.length && <button className="secondary" onClick={() => setShowAll(true)}>Show all {matching.length} skills</button>}
+                {matching.length === 0 && <div className="empty"><strong>No skill matches</strong></div>}
+              {matching.length > listed.length && <div className="group"><button type="button" className="secondary" onClick={() => setShowAll(true)}>Show all {matching.length} skills</button></div>}
             </div>
           </section>
         </div>
@@ -160,24 +159,28 @@ function NewSkillDialog({ part, busy, categories }: { part: Props["part"]; busy:
   const complete = newSkill.name.trim() && newSkill.description.trim() && newSkill.whenToUse.trim();
 
   return (
-    <div className="overlay" role="presentation">
-      <section className="dialog wide-dialog" role="dialog" aria-modal="true" aria-label="New skill">
-        <div className="dialog-head"><div><p className="eyebrow">NEW SKILL</p><h2>Create a skill</h2></div><button onClick={cancelNewSkill} aria-label="Close new skill">×</button></div>
-        <form className="health-form" onSubmit={(event) => { event.preventDefault(); createSkill(); }}>
-          <label>Name<input autoFocus maxLength={64} placeholder="release-notes" value={newSkill.name} onChange={(event) => set({ name: event.target.value })} /><small>Saved in lower case, with hyphens instead of spaces.</small></label>
-          <label>What does it do?<textarea rows={2} maxLength={900} placeholder="Writes release notes from the git history." value={newSkill.description} onChange={(event) => set({ description: event.target.value })} /></label>
-          <label>Use when...<textarea rows={2} maxLength={900} placeholder="the user asks for release notes or a changelog" value={newSkill.whenToUse} onChange={(event) => set({ whenToUse: event.target.value })} /><small>Agents choose a skill by these two texts.</small></label>
-          <label>Instructions (optional)<textarea className="health-code" rows={8} spellCheck={false} placeholder={"## Steps\n\n1. ..."} value={newSkill.instructions} onChange={(event) => set({ instructions: event.target.value })} /></label>
-          <label>Category (optional)<input maxLength={48} list="health-categories" value={newSkill.category} onChange={(event) => set({ category: event.target.value })} /></label>
+    <Dialog
+      label="New skill"
+      title="Create a skill"
+      size="medium"
+      closeOnBackdrop={false}
+      onClose={cancelNewSkill}
+      closeLabel="Close new skill"
+      footer={<>
+        <button type="button" className="secondary" onClick={cancelNewSkill}>Cancel</button>
+        <button type="submit" form="new-skill-form" className="primary" disabled={Boolean(busy) || !complete}>Create skill</button>
+      </>}
+    >
+        <form id="new-skill-form" onSubmit={(event) => { event.preventDefault(); createSkill(); }}>
+          <label className="field">Name<input autoFocus maxLength={64} placeholder="release-notes" value={newSkill.name} onChange={(event) => set({ name: event.target.value })} /><small>Saved in lower case, with hyphens instead of spaces.</small></label>
+          <label className="field">What does it do?<textarea rows={2} maxLength={900} placeholder="Writes release notes from the git history." value={newSkill.description} onChange={(event) => set({ description: event.target.value })} /></label>
+          <label className="field">Use when...<textarea rows={2} maxLength={900} placeholder="the user asks for release notes or a changelog" value={newSkill.whenToUse} onChange={(event) => set({ whenToUse: event.target.value })} /><small>Agents choose a skill by these two texts.</small></label>
+          <label className="field">Instructions (optional)<textarea className="code" rows={8} spellCheck={false} placeholder={"## Steps\n\n1. ..."} value={newSkill.instructions} onChange={(event) => set({ instructions: event.target.value })} /></label>
+          <label className="field">Category (optional)<input maxLength={48} list="health-categories" value={newSkill.category} onChange={(event) => set({ category: event.target.value })} /></label>
           <datalist id="health-categories">{[...new Set(categories)].sort().map((category) => <option key={category} value={category} />)}</datalist>
-          {dialogError && <div className="alert health-alert" role="alert">{dialogError}</div>}
-          <div className="dialog-actions">
-            <button type="button" className="secondary" onClick={cancelNewSkill}>Cancel</button>
-            <button type="submit" className="primary" disabled={Boolean(busy) || !complete}>Create skill</button>
-          </div>
+          {dialogError && <Alert>{dialogError}</Alert>}
         </form>
-      </section>
-    </div>
+    </Dialog>
   );
 }
 
@@ -186,11 +189,23 @@ function EditorDialog({ part, busy }: { part: Props["part"]; busy: string }) {
   if (!skillDocument) return null;
 
   return (
-    <div className="overlay" role="presentation">
-      <section className="dialog document-dialog" role="dialog" aria-modal="true" aria-label={`Edit ${skillDocument.skillName}`}>
-        <div className="dialog-head"><div><p className="eyebrow">SKILL.MD</p><h2>{skillDocument.skillName}</h2></div><button onClick={closeEditor} aria-label="Close editor">×</button></div>
+    <Dialog
+      label={`Edit ${skillDocument.skillName}`}
+      eyebrow="SKILL.md"
+      title={skillDocument.skillName}
+      size="large"
+      closeOnBackdrop={false}
+      onClose={closeEditor}
+      closeLabel="Close editor"
+      footer={<>
+        <span role="status">{unsaved ? "Unsaved changes" : "No unsaved changes"}</span>
+        <button type="button" className="secondary" disabled={Boolean(busy)} onClick={reloadEditor}>Load again from disk</button>
+        <button type="button" className="secondary" onClick={closeEditor}>Close</button>
+        <button type="button" className="primary" disabled={Boolean(busy) || !unsaved || !draft.trim()} onClick={saveEditor}>Save</button>
+      </>}
+    >
         <textarea
-          className="health-code health-editor"
+          className="code editor"
           aria-label="SKILL.md text"
           spellCheck={false}
           readOnly={Boolean(busy)}
@@ -204,19 +219,12 @@ function EditorDialog({ part, busy }: { part: Props["part"]; busy: string }) {
           }}
         />
         {skillDocument.files.length > 0 && (
-          <details className="health-files">
+          <details className="files">
             <summary>{count(skillDocument.files.length, "other file")} in this skill</summary>
             <ul>{skillDocument.files.map((file) => <li key={file.name}>{file.name} <small>{size(file.bytes)}</small></li>)}</ul>
           </details>
         )}
-        {dialogError && <div className="alert health-alert" role="alert">{dialogError}</div>}
-        <div className="dialog-actions health-actions">
-          <span role="status">{unsaved ? "Unsaved changes" : "No unsaved changes"}</span>
-          <button className="secondary" disabled={Boolean(busy)} onClick={reloadEditor}>Load again from disk</button>
-          <button className="secondary" onClick={closeEditor}>Close</button>
-          <button className="primary" disabled={Boolean(busy) || !unsaved || !draft.trim()} onClick={saveEditor}>Save</button>
-        </div>
-      </section>
-    </div>
+        {dialogError && <Alert>{dialogError}</Alert>}
+    </Dialog>
   );
 }
