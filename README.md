@@ -25,10 +25,10 @@ You can also register another coding agent by selecting its skill directory. UAS
 ## Getting started
 
 1. Open Universal Agent Skill Manager.
-2. Choose the global skill directory. UASM stores your skills there and sets every agent to use it.
-3. Optionally, give individual agents a custom directory from **Coding Agents**.
+2. Choose a folder for your skill library. UASM keeps the main copy of every skill there.
+3. Optionally, give individual agents a different directory from **Coding Agents**.
 4. Import a skill folder or ZIP file, preview a GitHub repository, or provide a ZIP archive URL.
-5. Review the static inspection findings before installing a staged skill.
+5. Review the static inspection findings before installing a staged skill, then choose the agents that should receive it.
 6. Search, organize, synchronize, export, and invoke skills from the Skill Explorer.
 
 ## Importing skills
@@ -47,9 +47,11 @@ Use **Edit category** on a skill card to assign a custom category without changi
 
 ## Global and custom skill directories
 
-On first launch, every built-in agent is set to the global directory, so UASM does not need to copy skills for each agent. In **Coding Agents** you can choose a custom directory for an agent, use the agent's own folder (such as `~/.claude/skills`), or switch back to the global directory. Libraries set up before this option existed keep their current directories until you change them.
+By default, every agent uses its own folder (such as `~/.claude/skills`), where it discovers skills automatically. After installing a skill, UASM offers to synchronize it to your agents. In **Coding Agents** you can choose a custom directory for an agent, or set it to the global directory, which is the library itself.
 
-This setting controls where UASM looks and which path its prompts reference. It does not change the agent's own configuration: most agents automatically discover skills only in their own folder. For automatic discovery, use the agent's own folder and synchronize skills to it.
+This setting controls where UASM looks and which path its prompts reference. It does not change the agent's own configuration, and most agents do not search the global directory by themselves. Earlier versions set every agent to the global directory; those libraries keep that setting, and the dashboard offers to switch the agents to their own folders.
+
+If the library cannot be found, for example because its drive is disconnected, UASM shows where it expected the library and lets you try again.
 
 ## Synchronizing skills
 
@@ -68,14 +70,26 @@ When a skill is invoked, UASM prepares a prompt that references the skill instru
 
 ## Skill sources and security inspection
 
-UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, network access, and executable files. When dependencies are found in npm, Python requirements, or Rust manifests, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
+UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, destructive or hidden code, network access, scripts, and programs. A skill that contains scripts is never reported as low risk, and neither is one whose dependencies could not be checked. When dependencies are found in npm, Python requirements, or Rust manifests, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
 
 ## MCP configuration and capabilities
 
-UASM can inspect and edit supported JSON and TOML MCP configuration files. Before an edit, it creates a local backup. UASM displays duplicate names, explicit permission hints, compatible-agent inference, and whether OS credential storage contains a server secret. It does not claim a connection or tool list has been runtime-verified. Secret values are stored through the operating system credential store and are never written into MCP configuration files. Removing a server also deletes its stored secret.
+UASM can inspect and edit supported JSON and TOML MCP configuration files. Before an edit, it creates a local backup next to the file and keeps the five newest, because backups can contain secrets from the configuration. UASM displays duplicate names, explicit permission hints, compatible-agent inference, and whether OS credential storage contains a server secret. It does not claim a connection or tool list has been runtime-verified. Removing a server also deletes its stored secret.
+
+To give a server a secret, enter the environment variable it reads (such as `GITHUB_TOKEN`) and the value. The value is stored in the operating system credential store and is never written into the MCP configuration file. Instead, the configuration starts the server through UASM, which reads the secret and passes it to the server in that variable. The UASM window does not need to be open, but UASM must stay installed in the same place. Removing the credential restores the original command. Servers that connect to a URL are not supported.
 
 The capability matrix distinguishes enabled UASM integrations, installed but unmanaged folders, central-only skills, and broken managed destinations. Directory presence does not verify runtime support.
 
 ## Privacy and storage
 
 UASM is designed for local use. Skill files and application settings remain on the user's device, and no cloud account is required.
+
+## Development
+
+Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/), then run `npm install`.
+
+- `npm run tauri dev` starts the app.
+- `npm test` runs the interface tests, and `cargo test` in `src-tauri` runs the backend tests.
+- `npm run tauri build` creates an installer.
+
+The interface keeps its state in `src/hooks`, with one component per view and dialog in `src/components`. The backend has one module per area in `src-tauri/src`.

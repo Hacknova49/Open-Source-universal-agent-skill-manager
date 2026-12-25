@@ -31,6 +31,8 @@ export type Skill = {
 export type AppState = {
   initialized: boolean;
   storagePath: string | null;
+  /** The configured library when it cannot be found, for example on an unplugged drive. */
+  missingStoragePath: string | null;
   storageSizeBytes: number;
   agents: Agent[];
   skills: Skill[];
@@ -103,6 +105,7 @@ export type McpServerDetail = {
   duplicate: boolean;
   compatibleAgents: string[];
   credentialStored: boolean;
+  credentialVariable: string | null;
   remote: boolean;
   command: string | null;
   args: string[];

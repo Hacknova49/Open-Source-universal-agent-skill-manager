@@ -1,0 +1,641 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ShortcutSettings, View, Agent, Skill, AppState, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult } from "../types";
+import { pickDetectedAgent } from "../utils/agents";
+import { exportFileName } from "../utils/format";
+import { useMcp } from "./useMcp";
+import { useShortcuts } from "./useShortcuts";
+
+/** The state of the whole window and everything the user can do in it. */
+export function useUasm() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [view, setView] = useState<View>("dashboard");
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("All");
+  const [skillSort, setSkillSort] = useState<"name" | "category" | "version">("name");
+  const [skillLayout, setSkillLayout] = useState<"grid" | "list">("grid");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
+  const [syncMode, setSyncMode] = useState<"copy" | "link">("copy");
+  const [statusMessage, setStatusMessage] = useState("");
+  const [sources, setSources] = useState<SkillSource[]>([]);
+  const [sourceName, setSourceName] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [sourceDescription, setSourceDescription] = useState("");
+  const [sourceCategory, setSourceCategory] = useState("Community");
+  const [githubTokenDraft, setGithubTokenDraft] = useState("");
+  const [githubAuthStatus, setGithubAuthStatus] = useState<GitHubAuthStatus>({ tokenStored: false });
+  const [securityReports, setSecurityReports] = useState<SecurityReport[]>([]);
+  const [activeSecurityReport, setActiveSecurityReport] = useState<SecurityReport | null>(null);
+  const [metadataSkill, setMetadataSkill] = useState<Skill | null>(null);
+  const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
+  const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
+  const [activeAgent, setActiveAgent] = useState<ActiveAgent | null>(null);
+  const agents = state?.agents ?? [];
+  const detectedAgents = agents.filter((agent) => agent.detected);
+  const otherAgents = agents.filter((agent) => !agent.detected);
+  // Keep managed copies removable after their agent has been uninstalled.
+  const capabilityAgents = agents.filter((agent) =>
+    agent.detected || capabilities.some((entry) => entry.agentId === agent.id && entry.managed));
+  // Most agents only look in their own folder, so these need a manual prompt for every skill.
+  const agentsOnGlobalDirectory = detectedAgents.filter((agent) => agent.usesGlobalDirectory && agent.nativePath);
+
+  const mcp = useMcp(agents, setError);
+  const shortcuts = useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage });
+  const { setMcpConfigurations } = mcp;
+  const { setShortcutSettings, setDefaultAgentDraft, setLauncherOpen, setLauncherSkillId, setLauncherAgentId, setLauncherQuery, setLauncherShortcutDraft } = shortcuts;
+
+  async function refresh() {
+    const next = await invoke<AppState>("get_app_state");
+    setState(next);
+    const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
+    setShortcutSettings(shortcuts);
+    setLauncherShortcutDraft(shortcuts.launcherAccelerator);
+    setDefaultAgentDraft(shortcuts.defaultAgentId);
+    setSources(await invoke<SkillSource[]>("get_skill_sources"));
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("get_github_auth_status"));
+    } catch (reason) {
+      setError(String(reason));
+    }
+    if (next.initialized) {
+      setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+    }
+    const configs = await invoke<McpConfiguration[]>("get_mcp_configurations");
+    setMcpConfigurations(configs);
+    setActiveAgent(await invoke<ActiveAgent>("get_active_agent"));
+  }
+
+  async function createBackup() {
+    setBusy("Creating skill backup...");
+    setError("");
+    try {
+      const path = await invoke<string>("create_storage_backup");
+      setStatusMessage(`Backup created at ${path}`);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function restoreBackup() {
+    const selected = await open({ directory: true, multiple: false, title: "Select a UASM backup folder" });
+    if (typeof selected !== "string") return;
+    if (!await confirm("Restore skills from this backup? Skills that still exist are left unchanged.")) return;
+    setBusy("Restoring backup...");
+    setError("");
+    try {
+      const { state: next, restored, skipped } = await invoke<RestoreResult>("restore_storage_backup", { backupPath: selected });
+      setState(next);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage(`Restored ${restored} skill(s)${skipped ? `; left ${skipped} existing skill(s) unchanged` : ""}.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function addSource() {
+    setError("");
+    try {
+      setSources(await invoke<SkillSource[]>("add_skill_source", {
+        name: sourceName,
+        url: sourceUrl,
+        description: sourceDescription,
+        category: sourceCategory,
+      }));
+      setSourceName("");
+      setSourceUrl("");
+      setSourceDescription("");
+      setSourceCategory("Community");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeSource(source: SkillSource) {
+    setError("");
+    try {
+      setSources(await invoke<SkillSource[]>("remove_skill_source", { sourceId: source.id }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function inspectSkill(skill: Skill) {
+    setBusy(`Inspecting ${skill.name}...`);
+    setError("");
+    try {
+      const report = await invoke<SecurityReport>("inspect_skill", { skillId: skill.id });
+      setSecurityReports((current) => [...current.filter((item) => item.skillId !== report.skillId), report]);
+      setActiveSecurityReport(report);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function previewSource(source: SkillSource) {
+    if (!source.url.includes("github.com")) {
+      try {
+        await openUrl(source.url);
+      } catch (reason) {
+        setError(String(reason));
+      }
+      return;
+    }
+    setBusy(`Inspecting ${source.name}...`);
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_github_source", { repositoryUrl: source.url });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function previewCustomRepository() {
+    setBusy("Downloading and inspecting repository...");
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_github_source", { repositoryUrl: sourceUrl });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function installStagedSkill(item: StagedSkill) {
+    if (!await confirm(`Install "${item.skill.name}" from the inspected repository? Review the findings before continuing.`)) return;
+    setBusy(`Installing ${item.skill.name}...`);
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("install_staged_skill", { stagedPath: item.skill.path });
+      setState((current) => current ? { ...current, skills } : current);
+      setStagedSkills((current) => current.filter((entry) => entry.skill.path !== item.skill.path));
+      setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setView("skills");
+      // A skill in the library reaches an agent only after it is synchronized.
+      const added = skills.find((skill) => !state?.skills.some((known) => known.id === skill.id));
+      if (added && detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  useEffect(() => {
+    refresh().catch((reason) => setError(String(reason)));
+    let unlisten: (() => void) | undefined;
+    let unlistenStorage: (() => void) | undefined;
+    let refreshTimer: number | undefined;
+    listen<string>("uasm://launcher-open", async (event) => {
+      setLauncherSkillId(event.payload);
+      const current = await invoke<AppState>("get_app_state");
+      const shortcuts = await invoke<ShortcutSettings>("get_shortcut_settings");
+      setState(current);
+      setShortcutSettings(shortcuts);
+      setDefaultAgentDraft(shortcuts.defaultAgentId);
+      const skillAgentId = shortcuts.skillAgentTargets[event.payload];
+      const detected = await invoke<ActiveAgent>("get_active_agent");
+      setActiveAgent(detected);
+      setLauncherAgentId(pickDetectedAgent(current.agents, [skillAgentId, detected.agentId, shortcuts.defaultAgentId]));
+      setLauncherQuery("");
+      setLauncherOpen(true);
+    }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
+    listen("uasm://storage-changed", () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        refresh().catch((reason) => setError(String(reason)));
+      }, 200);
+    }).then((stop) => { unlistenStorage = stop; }).catch((reason) => setError(String(reason)));
+    return () => {
+      unlisten?.();
+      unlistenStorage?.();
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+    };
+  }, []);
+
+  async function chooseStorage() {
+    if (state?.initialized && !await confirm("Choose a destination for the central library? UASM will copy managed skills and keep the old files in place.")) return;
+    const result = await open({ directory: true, multiple: false, title: "Choose your skill library folder" });
+    if (typeof result !== "string") return;
+    setBusy("Setting up storage...");
+    setError("");
+    try {
+      const command = state?.initialized ? "move_storage_directory" : "set_storage_directory";
+      setState(await invoke<AppState>(command, { path: result }));
+      // Skill IDs change with the library path, so reload everything keyed by them.
+      setSelectedSkillIds([]);
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function importSkill() {
+    const result = await open({ directory: true, multiple: false, title: "Select a skill folder" });
+    if (typeof result !== "string") return;
+    setBusy("Inspecting skill...");
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_local_skill", { sourcePath: result });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function importZipFile() {
+    const result = await open({
+      directory: false,
+      multiple: false,
+      title: "Select a skill ZIP archive",
+      filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+    });
+    if (typeof result !== "string") return;
+    setBusy("Inspecting local skill archive...");
+    setError("");
+    try {
+      setStagedSkills(await invoke<StagedSkill[]>("preview_local_archive", { sourcePath: result }));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function importZipUrl() {
+    const url = window.prompt("Enter a ZIP archive URL containing SKILL.md:");
+    if (!url?.trim()) return;
+    setBusy("Downloading and inspecting skill archive...");
+    setError("");
+    try {
+      const staged = await invoke<StagedSkill[]>("preview_skill_archive", { url: url.trim() });
+      setStagedSkills(staged);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function saveGitHubToken() {
+    setBusy("Saving GitHub token securely...");
+    setError("");
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("set_github_token", { token: githubTokenDraft }));
+      setGithubTokenDraft("");
+      setStatusMessage("GitHub token saved in the operating system credential store.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function removeGitHubToken() {
+    setBusy("Removing GitHub token...");
+    setError("");
+    try {
+      setGithubAuthStatus(await invoke<GitHubAuthStatus>("delete_github_token"));
+      setStatusMessage("GitHub token removed from the operating system credential store.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function exportSkills(skills: Skill[]) {
+    if (skills.length === 0) return;
+    const filename = exportFileName(skills.map((skill) => skill.name));
+    const destination = await save({
+      defaultPath: filename,
+      filters: [{ name: "ZIP archive", extensions: ["zip"] }],
+    });
+    if (!destination) return;
+    setBusy(`Exporting ${skills.length === 1 ? skills[0].name : `${skills.length} skills`}...`);
+    setError("");
+    try {
+      const path = skills.length === 1
+        ? await invoke<string>("export_skill_zip", { skillPath: skills[0].path, destination })
+        : await invoke<string>("export_skill_collection_zip", {
+          skillPaths: skills.map((skill) => skill.path),
+          destination,
+        });
+      setStatusMessage(`Exported ${skills.length === 1 ? `"${skills[0].name}"` : `${skills.length} skills`} to ${path}`);
+      if (skills.length > 1) setSelectedSkillIds([]);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function editSkillCategory(skill: Skill) {
+    const category = window.prompt(
+      "Enter a category name. Leave it empty to use the skill's original metadata category.",
+      skill.category,
+    );
+    if (category === null) return;
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("set_skill_category", {
+        skillId: skill.id,
+        category,
+      });
+      setState((current) => current ? { ...current, skills } : current);
+      setStatusMessage(category.trim() ? `Category set to "${category.trim()}".` : "Original metadata category restored.");
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function setAgentDirectory(agent: Agent, path: string | null) {
+    setBusy(`Updating ${agent.name}...`);
+    setError("");
+    try {
+      const agents = await invoke<Agent[]>("set_agent_skill_directory", { agentId: agent.id, path });
+      setState((current) => current ? { ...current, agents } : current);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage(`Skill directory updated for ${agent.name}.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Lets agents find skills by themselves; the library stays where it is. */
+  async function useOwnFolders() {
+    setBusy("Updating agents...");
+    setError("");
+    try {
+      for (const agent of agentsOnGlobalDirectory) {
+        await invoke<Agent[]>("set_agent_skill_directory", { agentId: agent.id, path: agent.nativePath });
+      }
+      setStatusMessage("Agents now use their own folders. Use Sync on a skill to install it for them.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      await refresh().catch((reason) => setError(String(reason)));
+      setBusy("");
+    }
+  }
+
+  async function retryStorage() {
+    setBusy("Looking for your library...");
+    setError("");
+    try {
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function configureAgent(agent: Agent) {
+    const result = await open({ directory: true, multiple: false, title: `Choose ${agent.name} skill directory` });
+    if (typeof result === "string") await setAgentDirectory(agent, result);
+  }
+
+  async function registerAgent() {
+    const name = window.prompt("Enter the coding agent name:");
+    if (!name?.trim()) return;
+    const path = await open({ directory: true, multiple: false, title: "Choose the agent's skill directory" });
+    if (typeof path !== "string") return;
+    setBusy("Registering agent...");
+    setError("");
+    try {
+      const agents = await invoke<Agent[]>("register_custom_agent", { name, path });
+      setState((current) => current ? { ...current, agents } : current);
+      setStatusMessage(`Registered ${name.trim()}. Skills synced to this directory will be managed by UASM.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function setAgentPresence(agent: Agent, presence: Agent["presence"]) {
+    setError("");
+    try {
+      await invoke<Agent[]>("set_agent_presence", { agentId: agent.id, presence });
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeAgent(agent: Agent) {
+    if (!await confirm(`Remove "${agent.name}" from UASM? Its skill directory and files will not be deleted.`)) return;
+    setBusy(`Removing ${agent.name}...`);
+    setError("");
+    try {
+      await invoke<Agent[]>("remove_custom_agent", { agentId: agent.id });
+      await refresh();
+      setStatusMessage(`Removed ${agent.name}.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function openSync(skill: Skill) {
+    setSelectedSkill(skill);
+    setSelectedAgents(state?.agents.filter((agent) => agent.detected && !agent.usesGlobalDirectory).map((agent) => agent.id) ?? []);
+  }
+
+  async function runSync() {
+    if (!selectedSkill) return;
+    setBusy("Synchronizing skill...");
+    setError("");
+    try {
+      const agents = await invoke<Agent[]>("sync_skill", {
+        skillPath: selectedSkill.path,
+        agentIds: selectedAgents,
+        mode: syncMode,
+      });
+      setState((current) => current ? { ...current, agents } : current);
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setStatusMessage(`Synchronized "${selectedSkill.name}".`);
+      setSelectedSkill(null);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function uninstallSkill(skill: Skill, agent: Agent) {
+    if (!await confirm(`Remove "${skill.name}" from ${agent.name}? UASM will only remove an unchanged integration it manages.`)) return;
+    setError("");
+    try {
+      await invoke<Agent[]>("uninstall_skill", { skillId: skill.id, agentId: agent.id });
+      await refresh();
+      setStatusMessage(`Removed "${skill.name}" from ${agent.name}.`);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  async function removeSkill(skill: Skill) {
+    if (!await confirm(`Remove "${skill.name}" from central storage?`)) return;
+    setBusy("Removing skill...");
+    setError("");
+    try {
+      const skills = await invoke<Skill[]>("remove_skill", { skillPath: skill.path });
+      setState((current) => current ? { ...current, skills } : current);
+      setSelectedSkillIds((current) => current.filter((skillId) => skillId !== skill.id));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const categories = useMemo(() => {
+    const values = new Set((state?.skills ?? []).map((skill) => skill.category));
+    return ["All", ...Array.from(values).sort()];
+  }, [state?.skills]);
+
+  // The selected category disappears when its last skill is removed or recategorized.
+  const activeCategory = categories.includes(category) ? category : "All";
+
+  const visibleSkills = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const skills = (state?.skills ?? []).filter((skill) =>
+      (activeCategory === "All" || skill.category === activeCategory) &&
+      (!query || `${skill.name} ${skill.description} ${skill.category} ${skill.author ?? ""} ${skill.compatibility.join(" ")} ${skill.dependencies.join(" ")}`.toLowerCase().includes(query))
+    );
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return skills.sort((left, right) => {
+      const leftValue = skillSort === "category" ? left.category : skillSort === "version" ? left.version ?? "" : left.name;
+      const rightValue = skillSort === "category" ? right.category : skillSort === "version" ? right.version ?? "" : right.name;
+      return collator.compare(leftValue, rightValue) || collator.compare(left.name, right.name);
+    });
+  }, [state?.skills, search, activeCategory, skillSort]);
+
+  function toggleVisibleSkillSelection() {
+    const visibleIds = visibleSkills.map((skill) => skill.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedSkillIds.includes(id));
+    setSelectedSkillIds((current) => allSelected
+      ? current.filter((id) => !visibleIds.includes(id))
+      : Array.from(new Set([...current, ...visibleIds])));
+  }
+
+  return {
+    ...mcp,
+    ...shortcuts,
+    statusMessage,
+    state,
+    view,
+    setView,
+    search,
+    setSearch,
+    category,
+    setCategory,
+    skillSort,
+    setSkillSort,
+    skillLayout,
+    setSkillLayout,
+    busy,
+    error,
+    setError,
+    selectedSkill,
+    setSelectedSkill,
+    selectedSkillIds,
+    setSelectedSkillIds,
+    selectedAgents,
+    setSelectedAgents,
+    syncMode,
+    setSyncMode,
+    setStatusMessage,
+    sources,
+    sourceName,
+    setSourceName,
+    sourceUrl,
+    setSourceUrl,
+    sourceDescription,
+    setSourceDescription,
+    sourceCategory,
+    setSourceCategory,
+    githubTokenDraft,
+    setGithubTokenDraft,
+    githubAuthStatus,
+    securityReports,
+    activeSecurityReport,
+    setActiveSecurityReport,
+    metadataSkill,
+    setMetadataSkill,
+    stagedSkills,
+    setStagedSkills,
+    capabilities,
+    activeAgent,
+    createBackup,
+    restoreBackup,
+    addSource,
+    removeSource,
+    inspectSkill,
+    previewSource,
+    previewCustomRepository,
+    installStagedSkill,
+    chooseStorage,
+    importSkill,
+    importZipFile,
+    importZipUrl,
+    saveGitHubToken,
+    removeGitHubToken,
+    exportSkills,
+    editSkillCategory,
+    setAgentDirectory,
+    useOwnFolders,
+    retryStorage,
+    configureAgent,
+    registerAgent,
+    setAgentPresence,
+    removeAgent,
+    openSync,
+    runSync,
+    uninstallSkill,
+    removeSkill,
+    categories,
+    activeCategory,
+    visibleSkills,
+    toggleVisibleSkillSelection,
+    agents,
+    detectedAgents,
+    otherAgents,
+    capabilityAgents,
+    agentsOnGlobalDirectory,
+  };
+}
+
+export type Uasm = ReturnType<typeof useUasm>;
+
+/** Props of every view: the window's state, and the library once it is loaded. */
+export type ViewProps = { app: Uasm; state: AppState };

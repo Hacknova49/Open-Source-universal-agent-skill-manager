@@ -1,0 +1,172 @@
+//! Data shared with the user interface.
+
+use super::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Agent {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) custom: bool,
+    pub(crate) detected: bool,
+    /// What proves the agent is installed, such as the path of its command.
+    pub(crate) detected_by: Option<String>,
+    /// The agent is not installed, but its configuration folder still exists.
+    pub(crate) leftover_config: bool,
+    /// The user's correction: "shown", "hidden", or None for automatic detection.
+    pub(crate) presence: Option<String>,
+    pub(crate) config_path: Option<String>,
+    pub(crate) skill_path: Option<String>,
+    pub(crate) manual_path: Option<String>,
+    pub(crate) native_path: Option<String>,
+    pub(crate) uses_global_directory: bool,
+    pub(crate) skill_count: usize,
+    pub(crate) supports_native_skills: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Skill {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) category: String,
+    pub(crate) path: String,
+    pub(crate) source: String,
+    pub(crate) version: Option<String>,
+    pub(crate) author: Option<String>,
+    pub(crate) compatibility: Vec<String>,
+    pub(crate) dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AppState {
+    pub(crate) initialized: bool,
+    pub(crate) storage_path: Option<String>,
+    /// The configured library when it cannot be found, for example on an unplugged drive.
+    pub(crate) missing_storage_path: Option<String>,
+    pub(crate) storage_size_bytes: u64,
+    pub(crate) agents: Vec<Agent>,
+    pub(crate) skills: Vec<Skill>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SkillShortcut {
+    pub(crate) skill_id: String,
+    pub(crate) accelerator: String,
+    pub(crate) registered: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShortcutSettings {
+    pub(crate) launcher_accelerator: String,
+    pub(crate) launcher_registered: bool,
+    pub(crate) default_agent_id: String,
+    pub(crate) skill_shortcuts: Vec<SkillShortcut>,
+    pub(crate) skill_agent_targets: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SkillSource {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) description: String,
+    pub(crate) category: String,
+    pub(crate) built_in: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecurityFinding {
+    pub(crate) category: String,
+    pub(crate) severity: String,
+    pub(crate) file: String,
+    pub(crate) description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecurityReport {
+    pub(crate) skill_id: String,
+    pub(crate) skill_name: String,
+    pub(crate) risk_level: String,
+    pub(crate) findings: Vec<SecurityFinding>,
+    pub(crate) disclaimer: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StagedSkill {
+    pub(crate) skill: Skill,
+    pub(crate) security_report: SecurityReport,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpConfiguration {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) path: String,
+    pub(crate) servers: Vec<String>,
+    pub(crate) server_details: Vec<McpServerDetail>,
+    pub(crate) custom: bool,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpServerDetail {
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) tools: Vec<String>,
+    pub(crate) permissions: Vec<String>,
+    pub(crate) duplicate: bool,
+    pub(crate) compatible_agents: Vec<String>,
+    pub(crate) credential_stored: bool,
+    /// The environment variable that passes the saved credential to the server.
+    pub(crate) credential_variable: Option<String>,
+    /// Connects to a URL instead of starting a command.
+    pub(crate) remote: bool,
+    pub(crate) command: Option<String>,
+    pub(crate) args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapabilityEntry {
+    pub(crate) skill_id: String,
+    pub(crate) skill_name: String,
+    pub(crate) agent_id: String,
+    pub(crate) agent_name: String,
+    pub(crate) status: String,
+    pub(crate) managed: bool,
+    pub(crate) detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActiveAgent {
+    pub(crate) application: String,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) agent_name: Option<String>,
+    pub(crate) project: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreResult {
+    pub(crate) state: AppState,
+    pub(crate) restored: usize,
+    pub(crate) skipped: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitHubAuthStatus {
+    pub(crate) token_stored: bool,
+}

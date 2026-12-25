@@ -1,0 +1,467 @@
+//! Importing and exporting skills as ZIP archives and folders.
+
+use super::*;
+
+pub(crate) fn collect_zip_files(
+    root: &Path,
+    directory: &Path,
+    prefix: &str,
+    files: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "Skill contains a symbolic link and cannot be exported: {}",
+                path.display()
+            ));
+        }
+        if metadata.is_dir() {
+            collect_zip_files(root, &path, prefix, files)?;
+        } else if metadata.is_file() {
+            let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            let relative = relative
+                .to_str()
+                .ok_or_else(|| {
+                    format!(
+                        "Skill contains a non-Unicode file name: {}",
+                        relative.display()
+                    )
+                })?
+                .replace('\\', "/");
+            let name = if prefix.is_empty() {
+                relative
+            } else {
+                format!("{prefix}/{relative}")
+            };
+            files.push((name, path));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_zip_files(
+    files: &mut [(String, PathBuf)],
+    output: fs::File,
+    collection_metadata: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let options = zip::write::SimpleFileOptions::default();
+    let mut archive = zip::ZipWriter::new(output);
+    for (name, path) in files {
+        archive
+            .start_file(name.as_str(), options)
+            .map_err(|error| error.to_string())?;
+        let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+        std::io::copy(&mut file, &mut archive).map_err(|error| error.to_string())?;
+    }
+    if let Some(metadata) = collection_metadata {
+        archive
+            .start_file("uasm-collection.json", options)
+            .map_err(|error| error.to_string())?;
+        archive
+            .write_all(&serde_json::to_vec_pretty(metadata).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    }
+    archive.finish().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn write_skill_zip(source: &Path, output: fs::File) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_zip_files(source, source, "", &mut files)?;
+    write_zip_files(&mut files, output, None)
+}
+
+pub(crate) fn write_skill_collection_zip(
+    skills: &[(String, PathBuf, String)],
+    output: fs::File,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    let mut metadata = Vec::new();
+    for (name, source, category) in skills {
+        collect_zip_files(source, source, name, &mut files)?;
+        let skill = read_skill_metadata(source)
+            .ok_or_else(|| format!("Could not read metadata for skill '{name}'"))?;
+        metadata.push(serde_json::json!({
+            "folder": name,
+            "name": skill.name,
+            "description": skill.description,
+            "category": category,
+            "version": skill.version,
+            "author": skill.author,
+            "compatibility": skill.compatibility,
+            "dependencies": skill.dependencies,
+        }));
+    }
+    let manifest = serde_json::json!({
+        "formatVersion": 1,
+        "skills": metadata,
+    });
+    write_zip_files(&mut files, output, Some(&manifest))
+}
+
+pub(crate) fn save_zip_file(
+    destination: &Path,
+    write_archive: impl FnOnce(fs::File) -> Result<(), String>,
+) -> Result<String, String> {
+    if destination
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("zip"))
+    {
+        return Err("Choose a destination ending in .zip".into());
+    }
+    // The save dialog already asked before replacing a file.
+    if destination.is_dir() {
+        return Err("A folder with that name already exists; choose a different name".into());
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "Export destination has no parent directory".to_string())?;
+    if !parent.is_dir() {
+        return Err("Export destination folder does not exist".into());
+    }
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| "Export destination has no file name".to_string())?
+        .to_string_lossy();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let staging = parent.join(format!(".{file_name}.uasm-export-{nonce}.tmp"));
+    let output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = write_archive(output) {
+        let _ = fs::remove_file(&staging);
+        return Err(format!("Could not write ZIP archive: {error}"));
+    }
+    if let Err(error) = fs::rename(&staging, &destination) {
+        let _ = fs::remove_file(&staging);
+        return Err(format!("Could not save exported ZIP: {error}"));
+    }
+    Ok(destination.to_string_lossy().to_string())
+}
+
+#[tauri::command(async)]
+pub(crate) fn export_skill_zip(skill_path: String, destination: String) -> Result<String, String> {
+    let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
+    let canonical_root = skills_root(&storage)
+        .canonicalize()
+        .map_err(|error| format!("Central skill storage is unavailable: {error}"))?;
+    let source = PathBuf::from(skill_path)
+        .canonicalize()
+        .map_err(|error| format!("Skill is unavailable: {error}"))?;
+    if !source.starts_with(&canonical_root) || !source.join("SKILL.md").is_file() {
+        return Err("Only a centrally managed skill with a SKILL.md file can be exported".into());
+    }
+    save_zip_file(Path::new(&destination), |output| {
+        write_skill_zip(&source, output)
+    })
+}
+
+#[tauri::command(async)]
+pub(crate) fn export_skill_collection_zip(
+    skill_paths: Vec<String>,
+    destination: String,
+) -> Result<String, String> {
+    if skill_paths.is_empty() {
+        return Err("Select at least one skill to export".into());
+    }
+    let storage = storage_path()?.ok_or_else(|| "No central storage configured".to_string())?;
+    let canonical_root = skills_root(&storage)
+        .canonicalize()
+        .map_err(|error| format!("Central skill storage is unavailable: {error}"))?;
+    let central_skills = scan_central_skills(&skills_root(&storage))?;
+    let mut paths_seen = HashSet::new();
+    let mut names_seen = HashSet::new();
+    let mut skills = Vec::new();
+    for skill_path in skill_paths {
+        let source = PathBuf::from(skill_path)
+            .canonicalize()
+            .map_err(|error| format!("A selected skill is unavailable: {error}"))?;
+        if !source.starts_with(&canonical_root) || !source.join("SKILL.md").is_file() {
+            return Err(
+                "Only centrally managed skills with a SKILL.md file can be exported".into(),
+            );
+        }
+        if !paths_seen.insert(source.clone()) {
+            return Err("A skill was selected more than once".into());
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| "A selected skill has an invalid folder name".to_string())?
+            .to_string_lossy()
+            .to_string();
+        let category = central_skills
+            .iter()
+            .find(|skill| PathBuf::from(&skill.path).canonicalize().ok().as_ref() == Some(&source))
+            .map(|skill| skill.category.clone())
+            .ok_or_else(|| "A selected skill is no longer in central storage".to_string())?;
+        if !names_seen.insert(name.to_lowercase()) {
+            return Err(format!(
+                "More than one selected skill uses the folder name '{name}'"
+            ));
+        }
+        skills.push((name, source, category));
+    }
+    save_zip_file(Path::new(&destination), |output| {
+        write_skill_collection_zip(&skills, output)
+    })
+}
+
+/// `strip_root` drops the single wrapper folder that GitHub puts around a repository.
+pub(crate) fn extract_zip_archive(
+    bytes: &[u8],
+    destination: &Path,
+    strip_root: bool,
+) -> Result<(), String> {
+    const MAX_ENTRIES: usize = 2_000;
+    const MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
+    const MAX_TOTAL_SIZE: u64 = 200 * 1024 * 1024;
+    let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| format!("Downloaded file is not a ZIP archive: {error}"))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err("Archive contains too many entries".into());
+    }
+    let mut total_size = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        if entry.size() > MAX_ENTRY_SIZE {
+            return Err("Archive contains a file larger than the 50 MB safety limit".into());
+        }
+        if total_size.saturating_add(entry.size()) > MAX_TOTAL_SIZE {
+            return Err("Archive exceeds the 200 MB extracted size safety limit".into());
+        }
+        let Some(relative_path) = entry.enclosed_name() else {
+            continue;
+        };
+        let relative_path = if strip_root {
+            relative_path.components().skip(1).collect()
+        } else {
+            relative_path
+        };
+        if relative_path.as_os_str().is_empty() {
+            continue;
+        }
+        let out_path = destination.join(relative_path);
+        if entry.is_dir() {
+            fs::create_dir_all(out_path).map_err(|error| error.to_string())?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            let mut output = fs::File::create(out_path).map_err(|error| error.to_string())?;
+            let remaining_total = MAX_TOTAL_SIZE.saturating_sub(total_size);
+            let per_file_limit = MAX_ENTRY_SIZE.min(remaining_total);
+            let written = std::io::copy(&mut entry.by_ref().take(per_file_limit + 1), &mut output)
+                .map_err(|error| error.to_string())?;
+            if written > MAX_ENTRY_SIZE {
+                return Err("Archive contains a file larger than the 50 MB safety limit".into());
+            }
+            if written > remaining_total {
+                return Err("Archive exceeds the 200 MB extracted size safety limit".into());
+            }
+            total_size = total_size.saturating_add(written);
+        }
+    }
+    Ok(())
+}
+
+/// Deletes staged previews, except `keep`. Only one preview is reviewed at a time.
+pub(crate) fn prune_staging(keep: Option<&Path>) {
+    let Ok(entries) = app_dir().and_then(|directory| {
+        fs::read_dir(directory.join("source-staging")).map_err(|error| error.to_string())
+    }) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if keep != Some(entry.path().as_path()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Runs `stage` in a new staging folder. The folder is deleted if staging fails, and
+/// earlier previews are deleted once it succeeds.
+pub(crate) fn with_staging_folder(
+    stage: impl FnOnce(&Path) -> Result<Vec<StagedSkill>, String>,
+) -> Result<Vec<StagedSkill>, String> {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let folder = app_dir()?.join("source-staging").join(nonce.to_string());
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    match stage(&folder) {
+        Ok(skills) => {
+            prune_staging(Some(&folder));
+            Ok(skills)
+        }
+        Err(error) => match fs::remove_dir_all(&folder) {
+            Ok(()) => Err(error),
+            Err(cleanup_error) => Err(format!(
+                "{error}; staging cleanup also failed: {cleanup_error}"
+            )),
+        },
+    }
+}
+
+/// `name` becomes the folder name of a skill at the archive root, and so its name when
+/// SKILL.md does not declare one. `repository_folder` is set for GitHub archives and
+/// limits the preview to that folder of the repository.
+pub(crate) fn stage_archive_bytes(
+    bytes: &[u8],
+    name: &str,
+    repository_folder: Option<&Path>,
+) -> Result<Vec<StagedSkill>, String> {
+    let name = match safe_destination_name(name) {
+        name if name.is_empty() => "skill".to_string(),
+        name => name,
+    };
+    with_staging_folder(|folder| {
+        let root = folder.join(name);
+        fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        extract_zip_archive(bytes, &root, repository_folder.is_some())?;
+        let search_root = root.join(repository_folder.unwrap_or(Path::new("")));
+        if !search_root.is_dir() {
+            return Err("The folder in this GitHub link does not exist in the repository".into());
+        }
+        let mut skills = Vec::new();
+        for directory in find_skill_directories(&search_root)? {
+            if let Some(skill) = read_skill_metadata(&directory) {
+                let security_report = inspect_skill_path(&directory)?;
+                skills.push(StagedSkill {
+                    skill,
+                    security_report,
+                });
+            }
+        }
+        if skills.is_empty() {
+            return Err("Archive does not contain any skill folders with SKILL.md".into());
+        }
+        Ok(skills)
+    })
+}
+
+pub(crate) fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, String> {
+    if !source.is_dir() || !source.join("SKILL.md").is_file() {
+        return Err("Select a skill directory containing SKILL.md".into());
+    }
+    with_staging_folder(|folder| {
+        // Keep the folder name: it is the skill's name when SKILL.md does not declare one.
+        let staged = folder.join(source.file_name().unwrap_or("skill".as_ref()));
+        copy_directory(source, &staged)?;
+        let skill = read_skill_metadata(&staged)
+            .ok_or_else(|| "Could not read skill metadata".to_string())?;
+        let security_report = inspect_skill_path(&staged)?;
+        Ok(vec![StagedSkill {
+            skill,
+            security_report,
+        }])
+    })
+}
+
+pub(crate) fn find_skill_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
+    fn visit(path: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        if path.join("SKILL.md").is_file() {
+            found.push(path.to_path_buf());
+            return Ok(());
+        }
+        if depth >= 5 || found.len() >= 200 {
+            return Ok(());
+        }
+        for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            if metadata.is_dir() && !metadata.file_type().is_symlink() {
+                visit(&entry.path(), depth + 1, found)?;
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    visit(root, 0, &mut found)?;
+    Ok(found)
+}
+
+#[tauri::command]
+pub(crate) async fn preview_local_skill(source_path: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || stage_local_skill(Path::new(&source_path)))
+        .await
+        .map_err(|error| format!("Local skill preview task failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn preview_local_archive(source_path: String) -> Result<Vec<StagedSkill>, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_local_archive_blocking(source_path))
+        .await
+        .map_err(|error| format!("Local archive preview task failed: {error}"))?
+}
+
+pub(crate) fn preview_local_archive_blocking(
+    source_path: String,
+) -> Result<Vec<StagedSkill>, String> {
+    let path = PathBuf::from(source_path);
+    if !path.is_file()
+        || !path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    {
+        return Err("Select a ZIP archive file".into());
+    }
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.len() > 50 * 1024 * 1024 {
+        return Err("Archive exceeds the 50 MB import safety limit".into());
+    }
+    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > 50 * 1024 * 1024 {
+        return Err("Archive exceeds the 50 MB import safety limit".into());
+    }
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    stage_archive_bytes(&bytes, &name, None)
+}
+
+#[tauri::command]
+pub(crate) async fn install_staged_skill(staged_path: String) -> Result<Vec<Skill>, String> {
+    tauri::async_runtime::spawn_blocking(move || install_staged_skill_blocking(staged_path))
+        .await
+        .map_err(|error| format!("Skill installation task failed: {error}"))?
+}
+
+pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<Skill>, String> {
+    let _guard = lock_library();
+    let storage =
+        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
+    let skill_storage = skills_root(&storage);
+    let staging_root = app_dir()?
+        .join("source-staging")
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let source = PathBuf::from(staged_path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !source.starts_with(&staging_root) || !source.is_dir() || !source.join("SKILL.md").is_file()
+    {
+        return Err("Selected item is not a valid staged skill".into());
+    }
+    let skill = read_skill_metadata(&source)
+        .ok_or_else(|| "Could not read staged skill metadata".to_string())?;
+    let destination = new_skill_destination(&skill_storage, &skill.name)?;
+    copy_directory(&source, &destination)?;
+    let report = inspect_skill_path(&destination)?;
+    persist_security_report(&report)?;
+    let _ = fs::remove_dir_all(&source);
+    Ok(scan_central_skills(&skill_storage)?)
+}

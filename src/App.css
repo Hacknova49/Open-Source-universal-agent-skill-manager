@@ -320,3 +320,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   .metadata-grid { grid-template-columns: 1fr; }
   .metadata-grid .metadata-path { grid-column: auto; }
 }
+
+.global-directory-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 9px; font-size: 13px; }
+.global-directory-notice > span { flex: 1 1 320px; }
+.directory-warning { margin: 8px 0 0; color: var(--amber); font-size: 12px; }
+.setup-card .wide + .wide { margin-top: 10px; }
+.setup-copy strong { overflow-wrap: anywhere; }
