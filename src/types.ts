@@ -48,6 +48,10 @@ export type Activity = {
 export type AppState = {
   initialized: boolean;
   storagePath: string | null;
+  /** The folder in the library that installed skills are saved in. */
+  skillsPath: string | null;
+  /** Where downloads are kept while they are reviewed. */
+  downloadsPath: string;
   /** The configured library when it cannot be found, for example on an unplugged drive. */
   missingStoragePath: string | null;
   storageSizeBytes: number;
@@ -56,6 +60,9 @@ export type AppState = {
   agents: Agent[];
   skills: Skill[];
 };
+
+/** Bytes while downloading, files while extracting, and skills while inspecting. */
+export type DownloadProgress = { phase: "download" | "extract" | "inspect"; done: number; total: number | null };
 
 export type View = "dashboard" | "skills" | "presets" | "health" | "projects" | "backup" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
 

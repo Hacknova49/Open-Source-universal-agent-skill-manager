@@ -57,6 +57,10 @@ pub(crate) struct Skill {
 pub(crate) struct AppState {
     pub(crate) initialized: bool,
     pub(crate) storage_path: Option<String>,
+    /// The folder in the library that installed skills are saved in.
+    pub(crate) skills_path: Option<String>,
+    /// Where downloads are kept while the user reviews them.
+    pub(crate) downloads_path: String,
     /// The configured library when it cannot be found, for example on an unplugged drive.
     pub(crate) missing_storage_path: Option<String>,
     pub(crate) storage_size_bytes: u64,

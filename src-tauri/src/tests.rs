@@ -1903,3 +1903,32 @@ fn a_marketplace_skill_can_be_found_installed_and_checked() {
     updates::apply_skill_update(skills[0].id.clone(), false).unwrap();
     assert_ne!(skill_text(&own.join("pdf")), "old version");
 }
+
+#[test]
+fn large_skill_collections_can_be_previewed() {
+    let _home = TestHome::new();
+    // More files than the former limit of 2,000, and more skills than the former 200.
+    let names = (0..2_100)
+        .map(|index| match index {
+            0..250 => format!("repo-abc/skills/skill-{index}/SKILL.md"),
+            _ => format!("repo-abc/docs/{index}.md"),
+        })
+        .collect::<Vec<_>>();
+    let files = names
+        .iter()
+        .map(|name| (name.as_str(), "text"))
+        .collect::<Vec<_>>();
+    let staged = stage_archive_bytes(&zip_bytes(&files), "repo", Some(Path::new(""))).unwrap();
+    assert_eq!(staged.len(), 250);
+}
+
+/// Run with UASM_ARCHIVE=<path of a GitHub ZIP> to try a real repository.
+#[test]
+#[ignore]
+fn a_real_archive_can_be_previewed() {
+    let _home = TestHome::new();
+    let bytes = fs::read(std::env::var("UASM_ARCHIVE").unwrap()).unwrap();
+    let started = std::time::Instant::now();
+    let staged = stage_archive_bytes(&bytes, "repo", Some(Path::new(""))).unwrap();
+    println!("{} skills in {:?}", staged.len(), started.elapsed());
+}

@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm, open: vi.fn() }));
 
 const state: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
+  initialized: true, storagePath: "C:\\library", skillsPath: "C:\\library\\Skills", downloadsPath: "C:\\data\\source-staging", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [], skills: [],
 };
 const url = "https://github.com/me/library.git";

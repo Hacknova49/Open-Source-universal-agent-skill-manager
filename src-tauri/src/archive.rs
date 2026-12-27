@@ -220,62 +220,83 @@ pub(crate) fn export_skill_collection_zip(
     })
 }
 
+/// Extracts the skill folders of an archive: each folder with a SKILL.md, and everything
+/// in it. Other files of a repository are never used, and there can be thousands.
 /// `strip_root` drops the single wrapper folder that GitHub puts around a repository.
 pub(crate) fn extract_zip_archive(
     bytes: &[u8],
     destination: &Path,
     strip_root: bool,
 ) -> Result<(), String> {
-    const MAX_ENTRIES: usize = 2_000;
+    // Large skill collections have well over 10,000 files. The size limits below are what
+    // protects the disk; this one only stops archives made of endless empty files.
+    const MAX_ENTRIES: usize = 50_000;
     const MAX_ENTRY_SIZE: u64 = 50 * 1024 * 1024;
     const MAX_TOTAL_SIZE: u64 = 200 * 1024 * 1024;
     let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| format!("Downloaded file is not a ZIP archive: {error}"))?;
     if archive.len() > MAX_ENTRIES {
-        return Err("Archive contains too many entries".into());
+        return Err(format!(
+            "Archive contains {} files and folders; the safety limit is {MAX_ENTRIES}",
+            archive.len()
+        ));
     }
-    let mut total_size = 0u64;
+    let mut files = Vec::new();
+    let mut skill_folders = HashSet::new();
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-        if entry.size() > MAX_ENTRY_SIZE {
+        let entry = archive
+            .by_index_raw(index)
+            .map_err(|error| error.to_string())?;
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        let path: PathBuf = path.components().skip(usize::from(strip_root)).collect();
+        if entry.is_dir() || path.as_os_str().is_empty() {
+            continue;
+        }
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
+        {
+            skill_folders.extend(path.parent().map(Path::to_path_buf));
+        }
+        files.push((index, path, entry.size()));
+    }
+    files.retain(|(_, path, _)| {
+        path.ancestors()
+            .skip(1)
+            .any(|folder| skill_folders.contains(folder))
+    });
+    let mut total_size = 0u64;
+    for (_, _, size) in &files {
+        if *size > MAX_ENTRY_SIZE {
             return Err("Archive contains a file larger than the 50 MB safety limit".into());
         }
-        if total_size.saturating_add(entry.size()) > MAX_TOTAL_SIZE {
-            return Err("Archive exceeds the 200 MB extracted size safety limit".into());
-        }
-        let Some(relative_path) = entry.enclosed_name() else {
-            continue;
-        };
-        let relative_path = if strip_root {
-            relative_path.components().skip(1).collect()
-        } else {
-            relative_path
-        };
-        if relative_path.as_os_str().is_empty() {
-            continue;
-        }
-        let out_path = destination.join(relative_path);
-        if entry.is_dir() {
-            fs::create_dir_all(out_path).map_err(|error| error.to_string())?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            let mut output = fs::File::create(out_path).map_err(|error| error.to_string())?;
-            let remaining_total = MAX_TOTAL_SIZE.saturating_sub(total_size);
-            let per_file_limit = MAX_ENTRY_SIZE.min(remaining_total);
-            let written = std::io::copy(&mut entry.by_ref().take(per_file_limit + 1), &mut output)
-                .map_err(|error| error.to_string())?;
-            if written > MAX_ENTRY_SIZE {
-                return Err("Archive contains a file larger than the 50 MB safety limit".into());
-            }
-            if written > remaining_total {
-                return Err("Archive exceeds the 200 MB extracted size safety limit".into());
-            }
-            total_size = total_size.saturating_add(written);
-        }
+        total_size = total_size.saturating_add(*size);
     }
-    Ok(())
+    if total_size > MAX_TOTAL_SIZE {
+        return Err("Archive exceeds the 200 MB extracted size safety limit".into());
+    }
+    in_parallel("extract", &files, |(index, path, size)| {
+        // Copies share the list of entries and the downloaded bytes.
+        let mut archive = archive.clone();
+        let entry = archive
+            .by_index(*index)
+            .map_err(|error| error.to_string())?;
+        let out_path = destination.join(path);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let mut output = fs::File::create(out_path).map_err(|error| error.to_string())?;
+        let written = std::io::copy(&mut entry.take(size + 1), &mut output)
+            .map_err(|error| error.to_string())?;
+        // The limits were checked against the declared sizes, so those must be true.
+        if written > *size {
+            return Err("Archive contains a file that is larger than it declares".into());
+        }
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 /// Deletes staged previews, except `keep`. Only one preview is reviewed at a time.
@@ -349,27 +370,29 @@ pub(crate) fn stage_matching_skills(
         extract_zip_archive(bytes, &root, repository_folder.is_some())?;
         let search_root = root.join(repository_folder.unwrap_or(Path::new("")));
         if !search_root.is_dir() {
-            return Err("The folder in this GitHub link does not exist in the repository".into());
+            return Err("The folder in this GitHub link does not exist or has no skills".into());
         }
-        let mut skills = Vec::new();
-        for directory in find_skill_directories(&search_root)? {
-            if let Some(skill) = read_skill_metadata(&directory) {
-                let wanted = only.is_none_or(|only| {
-                    skill.name.eq_ignore_ascii_case(only)
-                        || directory
-                            .file_name()
-                            .is_some_and(|folder| folder.eq_ignore_ascii_case(only))
-                });
-                if !wanted {
-                    continue;
-                }
-                let security_report = inspect_skill_path(&directory)?;
-                skills.push(StagedSkill {
-                    skill,
-                    security_report,
-                });
+        let directories = find_skill_directories(&search_root)?;
+        let inspected = in_parallel("inspect", &directories, |directory| {
+            let Some(skill) = read_skill_metadata(directory) else {
+                return Ok(None);
+            };
+            let wanted = only.is_none_or(|only| {
+                skill.name.eq_ignore_ascii_case(only)
+                    || directory
+                        .file_name()
+                        .is_some_and(|folder| folder.eq_ignore_ascii_case(only))
+            });
+            if !wanted {
+                return Ok(None);
             }
-        }
+            let security_report = inspect_skill_path(directory)?;
+            Ok(Some(StagedSkill {
+                skill,
+                security_report,
+            }))
+        })?;
+        let skills = inspected.into_iter().flatten().collect::<Vec<_>>();
         if let (true, Some(only)) = (skills.is_empty(), only) {
             return Err(format!(
                 "\"{only}\" was not found in the repository; it may have been renamed or removed"
@@ -400,13 +423,16 @@ pub(crate) fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, Strin
     })
 }
 
+/// The largest number of skills that are looked at in one archive.
+const MAX_SKILLS: usize = 5_000;
+
 pub(crate) fn find_skill_directories(root: &Path) -> Result<Vec<PathBuf>, String> {
     fn visit(path: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<(), String> {
         if path.join("SKILL.md").is_file() {
             found.push(path.to_path_buf());
             return Ok(());
         }
-        if depth >= 5 || found.len() >= 200 {
+        if depth >= 5 || found.len() >= MAX_SKILLS {
             return Ok(());
         }
         for entry in fs::read_dir(path).map_err(|error| error.to_string())? {

@@ -62,6 +62,7 @@ pub(crate) fn search_marketplace(query: String) -> Result<Vec<MarketplaceSkill>,
         2 * 1024 * 1024,
         "Universal-Agent-Skill-Manager/0.1",
         None,
+        false,
     )
     .map_err(|error| format!("Could not search skills.sh: {error}"))?;
     parse_marketplace_results(&bytes)

@@ -5,6 +5,7 @@ import type { GitBackupItem } from "../../types/gitBackup";
 import type { useGitBackup } from "../../hooks/useGitBackup";
 import type { Uasm } from "../../hooks/useUasm";
 import { Dialog } from "../ui/Dialog";
+import { Findings } from "../ui/Findings";
 import { Hint } from "../ui/Hint";
 import { Alert, Switch } from "../ui/controls";
 
@@ -119,7 +120,7 @@ function ItemCard({ item, part, busy }: { item: GitBackupItem; part: Part; busy:
       {report && report.findings.length > 0 && (
         <details>
           <summary>{report.findings.length} {report.findings.length === 1 ? "finding" : "findings"} in the version from the backup</summary>
-          <ul>{report.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><strong>{finding.category}:</strong> {finding.description} <small>({finding.file})</small></li>)}</ul>
+          <Findings findings={report.findings} />
         </details>
       )}
       {item.kind === "conflict" && (

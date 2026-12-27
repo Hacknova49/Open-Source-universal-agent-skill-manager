@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import type { ShortcutSettings, View, Agent, Skill, AppState, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport } from "../types";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import type { ShortcutSettings, View, Agent, Skill, AppState, DownloadProgress, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport } from "../types";
 import { pickDetectedAgent } from "../utils/agents";
 import { exportFileName, formatBytes } from "../utils/format";
 import { useLibraryTools } from "./useLibraryTools";
@@ -20,6 +20,7 @@ export function useUasm() {
   const [skillSort, setSkillSort] = useState<"name" | "category" | "version">("name");
   const [skillLayout, setSkillLayout] = useState<"grid" | "list">("grid");
   const [busy, setBusy] = useState("");
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState("");
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
@@ -223,12 +224,26 @@ export function useUasm() {
     }
   }
 
+  async function showFolder(path: string) {
+    try {
+      await revealItemInDir(path);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
+
+  // Progress belongs to one task, so it must not show up under the next one.
+  useEffect(() => setProgress(null), [busy]);
+
   useEffect(() => {
     refresh().catch((reason) => setError(String(reason)));
     let unlisten: (() => void) | undefined;
     let unlistenStorage: (() => void) | undefined;
     let unlistenAgents: (() => void) | undefined;
+    let unlistenProgress: (() => void) | undefined;
     let refreshTimer: number | undefined;
+    listen<DownloadProgress>("uasm://download-progress", (event) => setProgress(event.payload))
+      .then((stop) => { unlistenProgress = stop; }).catch((reason) => setError(String(reason)));
     listen<string>("uasm://agents-connected", (event) => {
       setStatusMessage(`Connected ${event.payload} to the global directory automatically.`);
     }).then((stop) => { unlistenAgents = stop; }).catch((reason) => setError(String(reason)));
@@ -256,6 +271,7 @@ export function useUasm() {
       unlisten?.();
       unlistenStorage?.();
       unlistenAgents?.();
+      unlistenProgress?.();
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, []);
@@ -794,6 +810,8 @@ export function useUasm() {
     setActiveSecurityReport,
     metadataSkill,
     setMetadataSkill,
+    progress,
+    showFolder,
     stagedSkills,
     setStagedSkills,
     capabilities,

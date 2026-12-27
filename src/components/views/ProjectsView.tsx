@@ -4,6 +4,7 @@ import type { Uasm } from "../../hooks/useUasm";
 import type { AppState } from "../../types";
 import type { ProjectDetails, ProjectFolder, ProjectSkill, TeamSkill } from "../../types/projects";
 import { Dialog } from "../ui/Dialog";
+import { Findings } from "../ui/Findings";
 import { Hint } from "../ui/Hint";
 import { Menu } from "../ui/Menu";
 import { Monogram, SearchField } from "../ui/controls";
@@ -301,7 +302,7 @@ function ReviewDialog({ part, app }: PartProps) {
           {report.findings.length === 0 ? <p>No rule matches found; this is not a guarantee of safety.</p> : (
             <details open={report.riskLevel === "high"}>
               <summary>{report.findings.length} {report.findings.length === 1 ? "finding" : "findings"}</summary>
-              <ul>{report.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><strong>{finding.category}:</strong> {finding.description} <small>({finding.file})</small></li>)}</ul>
+              <Findings findings={report.findings} />
             </details>
           )}
         </article>

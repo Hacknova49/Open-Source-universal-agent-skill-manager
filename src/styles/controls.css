@@ -124,6 +124,8 @@ kbd { display: inline-block; border-radius: 5px; background: var(--fill-strong);
 .toast > span:not(.spinner) { flex: 1; min-width: 0; }
 .toast .icon-button { width: 22px; min-height: 22px; margin: -1px -4px -1px 0; }
 .toast.busy { right: auto; left: 50%; z-index: 80; translate: -50% 0; align-items: center; border-radius: 20px; padding: 9px 16px 9px 12px; font-weight: 500; }
+.toast.busy small { display: block; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.toast.busy progress { display: block; width: 220px; height: 4px; margin-top: 5px; accent-color: var(--accent-text); }
 .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin-bottom: 18px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); padding: 12px 14px; }
 .notice > svg { width: 20px; height: 20px; flex: none; color: var(--accent-text); }
 .notice.warning > svg { color: var(--amber-solid); }

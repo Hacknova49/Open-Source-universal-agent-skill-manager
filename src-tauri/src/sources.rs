@@ -115,6 +115,7 @@ pub(crate) fn download_https_archive(
     max_bytes: u64,
     user_agent: &str,
     bearer_token: Option<&str>,
+    show_progress: bool,
 ) -> Result<Vec<u8>, String> {
     let mut current =
         reqwest::Url::parse(url).map_err(|error| format!("Invalid archive URL: {error}"))?;
@@ -169,11 +170,22 @@ pub(crate) fn download_https_archive(
         {
             return Err("Archive exceeds the 50 MB download safety limit".into());
         }
+        let mut progress =
+            show_progress.then(|| Progress::new("download", response.content_length()));
         let mut limited = response.take(max_bytes + 1);
         let mut bytes = Vec::new();
-        limited
+        // Reading in parts makes it possible to report how much has arrived.
+        while limited
+            .by_ref()
+            .take(64 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("The download was interrupted: {error}"))?
+            > 0
+        {
+            if let Some(progress) = &mut progress {
+                progress.report(bytes.len() as u64);
+            }
+        }
         if bytes.len() as u64 > max_bytes {
             return Err("Archive exceeds the 50 MB download safety limit".into());
         }
@@ -354,6 +366,7 @@ pub(crate) fn download_github_archive(
         50 * 1024 * 1024,
         "Universal-Agent-Skill-Manager/0.1",
         get_github_token()?.as_deref(),
+        true,
     )
 }
 
@@ -399,6 +412,7 @@ pub(crate) fn preview_skill_archive_blocking(url: String) -> Result<Vec<StagedSk
         50 * 1024 * 1024,
         "Universal-Agent-Skill-Manager/0.1",
         None,
+        true,
     )?;
     let name = reqwest::Url::parse(url.trim())
         .ok()

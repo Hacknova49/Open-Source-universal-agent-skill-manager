@@ -11,7 +11,7 @@ const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const state: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
+  initialized: true, storagePath: "C:\\library", skillsPath: "C:\\library\\Skills", downloadsPath: "C:\\data\\source-staging", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [], skills: [],
 };
 const missing: CliStatus = { path: "C:\\UASM\\uasm-cli.exe", exists: true, skill: "missing" };

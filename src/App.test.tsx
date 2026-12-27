@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type { Agent, AppState, McpConfiguration, Skill, SkillUpdate } from "./types";
@@ -15,7 +15,13 @@ async function findPage(title: string) {
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+const listeners = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    listeners.set(name, handler);
+    return () => {};
+  },
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   confirm: async () => true,
   open: async () => "C:\\picked",
@@ -34,7 +40,7 @@ const skill = (id: string): Skill => ({
   version: null, author: null, compatibility: [], dependencies: [], tags: [],
 });
 const ready: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
+  initialized: true, storagePath: "C:\\library", skillsPath: "C:\\library\\Skills", downloadsPath: "C:\\data\\source-staging", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [claude], skills: [skill("a")],
 };
 const mcp = (credentialVariable: string | null, remote = false): McpConfiguration => ({
@@ -296,5 +302,50 @@ describe("MCP credentials", () => {
     fireEvent.click(await findPage("MCP Servers"));
     const servers = (await screen.findByText("Servers")).closest("section")!;
     expect(within(servers).queryByText("Store")).toBeNull();
+  });
+});
+
+describe("downloading skills", () => {
+  const send = (payload: unknown) => act(() => listeners.get("uasm://download-progress")!({ payload }));
+
+  it("shows how much has been downloaded, then where it is stored", async () => {
+    answers.get_skill_sources = [{ id: "tree", name: "Tree", url: "https://github.com/a/b", description: "", category: "", builtIn: true }];
+    let finish = (_: unknown) => {};
+    answers.preview_github_source = () => new Promise((resolve) => { finish = resolve; });
+    render(<App />);
+    fireEvent.click(await findPage("Sources"));
+    fireEvent.click(await screen.findByLabelText("Preview Tree"));
+
+    send({ phase: "download", done: 3 * 1024 * 1024, total: null });
+    expect(screen.getByText("3.0 MB downloaded")).toBeTruthy();
+    send({ phase: "download", done: 1024 * 1024, total: 4 * 1024 * 1024 });
+    expect(screen.getByText("1.0 MB of 4.0 MB downloaded (25%)")).toBeTruthy();
+    send({ phase: "extract", done: 5, total: 9 });
+    expect(screen.getByText("Extracting 5 of 9 files")).toBeTruthy();
+
+    const securityReport = { skillId: "", skillName: "", riskLevel: "low", findings: [], disclaimer: "" };
+    finish(Array.from({ length: 150 }, (_, index) => ({ skill: skill(`n${index}`), securityReport })));
+    expect(await screen.findByText(/Showing 100 of 150 skills/)).toBeTruthy();
+    expect(screen.queryByText(/Extracting/)).toBeNull();
+    expect(screen.getByText(/C:\\data\\source-staging/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Search downloaded skills"), { target: { value: "n149" } });
+    expect(screen.getByLabelText("Read SKILL.md of Skill n149")).toBeTruthy();
+  });
+});
+
+describe("reviewing findings", () => {
+  it("shows a repeated finding once, with its files, and the most severe first", async () => {
+    const network = { category: "External network", severity: "medium", description: "References URLs." };
+    const findings = [
+      { ...network, file: "a.md" }, { ...network, file: "b.csv" }, { ...network, file: "c.json" },
+      { category: "Shell commands", severity: "high", description: "Deletes files.", file: "run.sh" },
+    ];
+    answers.preview_local_skill = [{ skill: skill("b"), securityReport: { skillId: "b", skillName: "Skill b", riskLevel: "high", findings, disclaimer: "" } }];
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Import skill" }));
+    expect(await screen.findAllByText("External network")).toHaveLength(1);
+    expect(screen.getByText("3 files").closest("details")!.textContent).toContain("b.csv");
+    const order = screen.getByText("Shell commands").compareDocumentPosition(screen.getByText("External network"));
+    expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -22,7 +22,7 @@ const skill = (id: string): Skill => ({
   version: null, author: null, compatibility: [], dependencies: [], tags: [],
 });
 const state: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
+  initialized: true, storagePath: "C:\\library", skillsPath: "C:\\library\\Skills", downloadsPath: "C:\\data\\source-staging", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [claude], skills: [skill("a"), skill("b")],
 };
 const report: HealthReport = {

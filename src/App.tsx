@@ -38,6 +38,7 @@ import { useHealth } from "./hooks/useHealth";
 import { useProjects } from "./hooks/useProjects";
 import { useTheme } from "./hooks/useTheme";
 import { useUasm } from "./hooks/useUasm";
+import { describeProgress } from "./utils/format";
 
 const VIEWS: { id: View; label: string; title: string; subtitle: string }[] = [
   { id: "dashboard", label: "Dashboard", title: "Dashboard", subtitle: "Your skill library and coding agents at a glance" },
@@ -81,6 +82,7 @@ function App() {
     importSkill,
     importZipFile,
     importZipUrl,
+    progress,
     registerAgent,
     selectedSkillIds,
     setError,
@@ -182,7 +184,7 @@ function App() {
       </section>
 
       {statusMessage && <div className="toast" role="status"><CircleCheck aria-hidden /><span>{statusMessage}</span><button type="button" className="icon-button" aria-label="Dismiss message" onClick={() => setStatusMessage("")}><X aria-hidden /></button></div>}
-      {busy && <div className="toast busy" role="status"><Spinner /><span>{busy}</span></div>}
+      {busy && <div className="toast busy" role="status"><Spinner /><span>{busy}{progress && <small aria-live="off">{describeProgress(progress)}{progress.total ? <progress aria-label="Progress" value={progress.done} max={progress.total} /> : null}</small>}</span></div>}
 
       <StagedSkillsDialog app={app} state={state} />
       <SecurityReportDialog app={app} state={state} />

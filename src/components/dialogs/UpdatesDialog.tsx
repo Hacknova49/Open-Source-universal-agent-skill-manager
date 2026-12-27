@@ -1,5 +1,6 @@
 import type { ViewProps } from "../../hooks/useUasm";
 import { Dialog } from "../ui/Dialog";
+import { Findings } from "../ui/Findings";
 
 export function UpdatesDialog({ app, state }: ViewProps) {
   const { applySkillUpdates, busy, setSkillUpdates, skillUpdates } = app;
@@ -33,7 +34,7 @@ export function UpdatesDialog({ app, state }: ViewProps) {
           {update.securityReport && update.securityReport.findings.length > 0 && (
             <details>
               <summary>{update.securityReport.findings.length} {update.securityReport.findings.length === 1 ? "finding" : "findings"} in the new version</summary>
-              <ul>{update.securityReport.findings.map((finding, index) => <li key={`${finding.file}-${index}`}><strong>{finding.category}:</strong> {finding.description} <small>({finding.file})</small></li>)}</ul>
+              <Findings findings={update.securityReport.findings} />
             </details>
           )}
           <button type="button" className="secondary" aria-label={`Update ${update.skillName}`} disabled={Boolean(busy)} onClick={() => applySkillUpdates([update])}>Update</button>

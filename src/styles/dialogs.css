@@ -62,10 +62,12 @@
 .review ul { margin: 4px 0; padding-left: 18px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .review li { margin: 4px 0; }
 .review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
-.findings { list-style: none; margin: 0; border-radius: 10px; background: var(--fill); padding: 0 14px; }
-.findings li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 3px 10px; padding: 11px 0; }
-.findings li + li { border-top: 1px solid var(--separator); }
-.findings :is(small, p) { grid-column: 2; color: var(--muted); overflow-wrap: anywhere; }
+ul.findings { width: 100%; list-style: none; margin: 0; border-radius: 10px; background: var(--fill); padding: 0 14px; font-size: inherit; }
+.findings > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; padding: 10px 0; }
+.findings > li + li { border-top: 1px solid var(--separator); }
+.findings > li > div { display: flex; align-items: center; gap: 8px; }
+.findings :is(small, p, li li) { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.findings details ul { max-height: 180px; overflow-y: auto; margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.55; }
 
 /* Spotlight: command palette and skill launcher */
 .spotlight .dialog { width: min(600px, 100%); max-height: 74vh; overflow: hidden; background: var(--glass-raised); backdrop-filter: blur(50px) saturate(1.8); }

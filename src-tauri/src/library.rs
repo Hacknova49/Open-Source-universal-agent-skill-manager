@@ -20,6 +20,13 @@ pub(crate) fn get_app_state() -> Result<AppState, String> {
         missing_storage_path: configured_storage_path()?
             .filter(|path| !path.exists())
             .map(|path| path.to_string_lossy().to_string()),
+        skills_path: storage
+            .as_deref()
+            .map(|path| skills_root(path).to_string_lossy().to_string()),
+        downloads_path: app_dir()?
+            .join(cli::staging_name("source-staging"))
+            .to_string_lossy()
+            .to_string(),
         storage_path: storage.map(|p| p.to_string_lossy().to_string()),
         storage_size_bytes,
         auto_connect: auto_connect_enabled(&db()?)?,

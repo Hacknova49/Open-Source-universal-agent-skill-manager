@@ -22,7 +22,7 @@ const pdf: Skill = {
   version: null, author: null, compatibility: [], dependencies: [], tags: [],
 };
 const state: AppState = {
-  initialized: true, storagePath: "C:\\library", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
+  initialized: true, storagePath: "C:\\library", skillsPath: "C:\\library\\Skills", downloadsPath: "C:\\data\\source-staging", missingStoragePath: null, storageSizeBytes: 0, autoConnect: false,
   agents: [], skills: [pdf],
 };
 const project = { id: 1, name: "app", path: "C:\\work\\app", missing: false };

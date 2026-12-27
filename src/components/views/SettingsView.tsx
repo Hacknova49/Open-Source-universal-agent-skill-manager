@@ -7,7 +7,7 @@ import { Hint } from "../ui/Hint";
 import { Segmented, Switch } from "../ui/controls";
 
 export function SettingsView({ app, state, cli }: ViewProps & { cli: ReturnType<typeof useCli> }) {
-  const { chooseStorage, createBackup, restoreBackup, setAutoConnect, setStartAtLogin, startAtLogin } = app;
+  const { chooseStorage, createBackup, restoreBackup, setAutoConnect, setStartAtLogin, showFolder, startAtLogin } = app;
   const busy = Boolean(app.busy);
   const { setTheme, theme } = useTheme();
 
@@ -17,6 +17,8 @@ export function SettingsView({ app, state, cli }: ViewProps & { cli: ReturnType<
         <div className="panel-heading"><h2>Library</h2><Hint label="the library">UASM stores the managed skill library, the folders of connected agents and local backups in this location.</Hint></div>
         <div className="rows">
           <div className="row"><span className="row-text"><strong>{state.storagePath}</strong><small>{formatBytes(state.storageSizeBytes)} used</small></span><button type="button" className="secondary" onClick={chooseStorage} disabled={busy}>Move library...</button></div>
+          {state.skillsPath && <div className="row"><span className="row-text"><strong>Installed skills</strong><small>{state.skillsPath}</small></span><button type="button" className="secondary" onClick={() => showFolder(state.skillsPath!)}>Show folder</button></div>}
+          <div className="row"><span className="row-text"><strong>Downloads under review</strong><small>{state.downloadsPath}</small></span><Hint label="downloads under review">A download stays here until you install its skills. It is deleted when you preview something else and when UASM starts.</Hint></div>
         </div>
       </section>
       <section className="panel">

@@ -14,6 +14,7 @@ mod marketplace;
 mod mcp;
 mod models;
 mod presets;
+mod progress;
 mod projects;
 mod security;
 mod shortcuts;
@@ -39,6 +40,7 @@ use launcher::*;
 use mcp::*;
 use models::*;
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use progress::{Progress, in_parallel, report_progress_to};
 use reqwest::blocking::Client;
 use rusqlite::{Connection, OptionalExtension, params};
 use security::*;
@@ -128,6 +130,7 @@ pub fn run() {
                 show_main(app.handle());
             }
             prune_staging(None);
+            report_progress_to(app.handle().clone());
             // Without the watcher the library still works; it just does not refresh itself.
             if let Err(error) = update_storage_watcher(app.handle()) {
                 eprintln!("{error}");
