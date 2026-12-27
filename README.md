@@ -283,8 +283,3 @@ The interface keeps its state in `src/hooks`, with one component per view and di
 
 The marketplace, update, and preset features were inspired by [Skills Manager](https://github.com/xingkongliang/skills-manager) (MIT), which was also the reference for the folders of several supported agents and for project skill folders. Skill health, tags, and skill creation follow ideas from [asm](https://github.com/luongnv89/asm) (MIT); the command palette and the command-line tool follow ideas from [Skills-Manager](https://github.com/jiweiyeah/Skills-Manager) (MIT) and asm; the team list, project suggestions, and activity log follow ideas from [SkillKit](https://github.com/rohitg00/skillkit) (Apache-2.0). No code was copied.
 
-## Windows release security
-
-Windows release binaries must be Authenticode-signed and RFC 3161 timestamped before publication. Add a code-signing PFX as the repository secrets `WINDOWS_PFX_BASE64` and `WINDOWS_PFX_PASSWORD`; the release workflow refuses to publish an unsigned binary.
-
-Signed releases should use the same approved certificate for every release, and the asset SHA-256 checksum should be published alongside the installer. Microsoft Defender false-positive reports can be submitted through the [Microsoft Security Intelligence portal](https://www.microsoft.com/wdsi/filesubmission).
