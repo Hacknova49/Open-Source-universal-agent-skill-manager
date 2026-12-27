@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Hacknova49/Open-Source-universal-agent-skill-manager?style=flat&logo=github&color=0071e3"></a>
+  <!-- <a href="https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Hacknova49/Open-Source-universal-agent-skill-manager?style=flat&logo=github&color=0071e3"></a> -->
   <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0071e3">
   <a href="#supported-agents"><img alt="Agents: 24" src="https://img.shields.io/badge/agents-24-0071e3"></a>
   <a href="https://tauri.app"><img alt="Built with Tauri 2" src="https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white"></a>
