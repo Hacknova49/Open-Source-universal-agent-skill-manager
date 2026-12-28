@@ -13,6 +13,9 @@
 .dialog-body h3 { margin: 6px 0 -4px; font-size: 13px; }
 .dialog-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--separator); padding: 12px 20px; }
 .dialog-foot > span { margin-right: auto; color: var(--muted); font-size: 12px; }
+
+.tag-form input { flex: 1; }
+.dialog-body > form.tag-form { display: flex; gap: 8px; }
 .field { display: grid; gap: 5px; font-weight: 500; }
 .field small { color: var(--muted); font-weight: 400; }
 .field > :is(input, textarea) { width: 100%; font-weight: 400; }

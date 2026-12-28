@@ -13,13 +13,26 @@ export function StagedSkillsDialog({ app, state }: ViewProps) {
 }
 
 function StagedSkills({ app, state }: ViewProps) {
-  const { busy, installStagedSkill, readSkill, setStagedSkills, showFolder, stagedSkills } = app;
+  const { busy, installStagedSkill, installStagedSkills, readSkill, setStagedSkills, showFolder, stagedSkills } = app;
   const [query, setQuery] = useState("");
   const words = query.trim().toLowerCase();
   const matches = stagedSkills.filter(({ skill }) => `${skill.name} ${skill.description}`.toLowerCase().includes(words));
 
+  const safer = matches.filter((item) => item.securityReport.riskLevel !== "high");
+  const risky = matches.length - safer.length;
+  const scope = words ? "matching" : "all";
+
   return (
-    <Dialog title="Review skills before installing" size="medium" onClose={() => setStagedSkills([])}>
+    <Dialog
+      title="Review skills before installing"
+      size="medium"
+      onClose={() => setStagedSkills([])}
+      footer={stagedSkills.length > 1 && matches.length > 0 && <>
+        <span>{matches.length.toLocaleString()} {matches.length === 1 ? "skill" : "skills"}{risky > 0 && `, ${risky.toLocaleString()} high risk`}</span>
+        {risky > 0 && safer.length > 0 && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => installStagedSkills(safer)}>Install without high risk ({safer.length})</button>}
+        <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => installStagedSkills(matches)}>Install {scope} ({matches.length})</button>
+      </>}
+    >
       <p>These files were inspected locally. Review findings before choosing which skills to import.</p>
       {(stagedSkills.length > 10 || query) && <SearchField aria-label="Search downloaded skills" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Search ${stagedSkills.length.toLocaleString()} skills`} />}
       {matches.length === 0 && <p>No downloaded skill matches this search.</p>}

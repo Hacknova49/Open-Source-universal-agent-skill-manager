@@ -20,12 +20,28 @@ export function Tile({ colour, small, children }: { colour: Colour; small?: bool
   return <span className={small ? "tile small" : "tile"} style={{ "--from": from, "--to": to } as CSSProperties} aria-hidden="true">{children}</span>;
 }
 
-/** The first letter of a skill or agent, always in the same colour for the same name. */
-export function Monogram({ name }: { name: string }) {
-  const colours = Object.keys(COLOURS) as Colour[];
+/** Always the same colour for the same name. */
+function colourOf(name: string, colours = Object.keys(COLOURS) as Colour[]) {
   const hash = [...name].reduce((total, letter) => (total * 31 + letter.charCodeAt(0)) >>> 0, 7);
-  return <Tile colour={colours[hash % colours.length]}>{name.charAt(0).toUpperCase()}</Tile>;
+  return colours[hash % colours.length];
 }
+
+/** The first letter of an agent, preset or source without a logo. */
+export function Monogram({ name }: { name: string }) {
+  return <Tile colour={colourOf(name)}>{name.charAt(0).toUpperCase()}</Tile>;
+}
+
+/** The coloured dot in front of a skill's name. */
+export function SkillDot({ name }: { name: string }) {
+  const [from, to] = COLOURS[colourOf(name)];
+  return <span className="skill-dot" style={{ "--from": from, "--to": to } as CSSProperties} aria-hidden="true" />;
+}
+
+/** Without gray, which looks like a tag that is off. */
+const TAG_COLOURS: Colour[] = ["blue", "indigo", "purple", "pink", "orange", "green", "teal"];
+
+/** The class that colours a tag, the same for upper and lower case. */
+export const tagColour = (tag: string) => `tag-${colourOf(tag.toLowerCase(), TAG_COLOURS)}`;
 
 type SwitchProps = { label: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void };
 

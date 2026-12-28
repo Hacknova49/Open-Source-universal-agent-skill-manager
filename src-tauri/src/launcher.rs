@@ -67,6 +67,15 @@ pub(crate) fn get_active_agent_blocking() -> Result<ActiveAgent, String> {
     }
 }
 
+/// Editors put their name in the title as a part of its own, such as "main.rs - app - Cursor".
+/// Other windows can mention the word, such as a web page about the CSS cursor.
+#[cfg(any(windows, test))]
+pub(crate) fn agent_in_title(title: &str) -> Option<(&'static str, &'static str)> {
+    [("cursor", "Cursor"), ("windsurf", "Windsurf")]
+        .into_iter()
+        .find(|(_, name)| title.split(" - ").any(|part| part.trim() == *name))
+}
+
 pub(crate) fn detect_active_agent() -> Result<ActiveAgent, String> {
     #[cfg(windows)]
     {
@@ -95,14 +104,7 @@ Write-Output $title.ToString()
             }
             _ => String::new(),
         };
-        let lower = title.to_ascii_lowercase();
-        let (agent_id, agent_name) = if lower.contains("cursor") {
-            (Some("cursor"), "Cursor")
-        } else if lower.contains("windsurf") {
-            (Some("windsurf"), "Windsurf")
-        } else {
-            (None, "")
-        };
+        let agent = agent_in_title(&title);
         let application = if title.is_empty() {
             "Unknown application".into()
         } else {
@@ -110,12 +112,8 @@ Write-Output $title.ToString()
         };
         return Ok(ActiveAgent {
             application,
-            agent_id: agent_id.map(str::to_string),
-            agent_name: if agent_name.is_empty() {
-                None
-            } else {
-                Some(agent_name.into())
-            },
+            agent_id: agent.map(|(id, _)| id.into()),
+            agent_name: agent.map(|(_, name)| name.into()),
             project: title
                 .split(" - ")
                 .next()

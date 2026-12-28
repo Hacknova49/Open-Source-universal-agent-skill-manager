@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { ShortcutSettings, View, Agent, Skill, AppState, DownloadProgress, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport } from "../types";
+import type { ShortcutSettings, View, Agent, Skill, AppState, DownloadProgress, SkillSource, GitHubAuthStatus, SecurityReport, StagedSkill, McpConfiguration, CapabilityEntry, ActiveAgent, RestoreResult, GlobalSwitchPlan, GlobalSwitchResult, GlobalSyncReport, BatchInstall } from "../types";
 import { pickDetectedAgent } from "../utils/agents";
 import { exportFileName, formatBytes } from "../utils/format";
 import { useLibraryTools } from "./useLibraryTools";
@@ -22,7 +22,9 @@ export function useUasm() {
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState("");
-  const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
+  /** The skills in the synchronize dialog. */
+  const [syncSkills, setSyncSkills] = useState<Skill[]>([]);
+  const [tagSkill, setTagSkill] = useState<Skill | null>(null);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [syncMode, setSyncMode] = useState<"copy" | "link">("copy");
@@ -215,8 +217,35 @@ export function useUasm() {
       // A skill in the library reaches an agent only after it is synchronized.
       const added = skills.find((skill) => !state?.skills.some((known) => known.id === skill.id));
       if (!added) setStatusMessage(`"${item.skill.name}" was already in the library. Updates are now checked at its source.`);
-      else if (detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
+      else if (detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync([added]);
       else if (connectedAgents.length > 0) setStatusMessage(`"${added.name}" is now available to ${connectedAgents.map((agent) => agent.name).join(", ")}.`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Installs every given skill after one confirmation. Skills that fail stay in the review. */
+  async function installStagedSkills(items: StagedSkill[]) {
+    const risky = items.filter((item) => item.securityReport.riskLevel === "high").length;
+    const warning = risky > 0 ? ` ${risky} of them ${risky === 1 ? "has" : "have"} high-risk findings.` : "";
+    if (!await confirm(`Install ${items.length} ${items.length === 1 ? "skill" : "skills"}?${warning} Review the findings before continuing.`, { kind: risky > 0 ? "warning" : "info" })) return;
+    setBusy(`Installing ${items.length} ${items.length === 1 ? "skill" : "skills"}...`);
+    setError("");
+    try {
+      const result = await invoke<BatchInstall>("install_staged_skills", { stagedPaths: items.map((item) => item.skill.path) });
+      setState((current) => current ? { ...current, skills: result.skills } : current);
+      const failed = new Set(result.failed.map((item) => item.path));
+      const done = new Set(items.map((item) => item.skill.path).filter((path) => !failed.has(path)));
+      setStagedSkills((current) => current.filter((entry) => !done.has(entry.skill.path)));
+      setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
+      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
+      setView("skills");
+      const added = result.skills.filter((skill) => result.installed.includes(skill.id));
+      setStatusMessage(`Installed ${added.length} ${added.length === 1 ? "skill" : "skills"}.${result.unchanged > 0 ? ` ${result.unchanged} already in the library.` : ""}`);
+      if (result.failed.length > 0) setError(`Not installed:\n${result.failed.map((item) => `${item.name}: ${item.error}`).join("\n")}`);
+      else if (added.length > 0 && detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -439,13 +468,12 @@ export function useUasm() {
     }
   }
 
-  async function editSkillTags(skill: Skill) {
-    const tags = await ask({ title: `Tags of ${skill.name}`, message: "They are kept in UASM; the skill's files do not change.", label: "Tags, separated by commas", value: skill.tags.join(", "), action: "Save" });
-    if (tags === null) return;
+  async function saveSkillTags(skill: Skill, tags: string[]) {
     setError("");
     try {
-      const skills = await invoke<Skill[]>("set_skill_tags", { skillId: skill.id, tags: tags.split(",") });
+      const skills = await invoke<Skill[]>("set_skill_tags", { skillId: skill.id, tags });
       setState((current) => current ? { ...current, skills } : current);
+      setTagSkill(null);
     } catch (reason) {
       setError(String(reason));
     }
@@ -679,28 +707,27 @@ export function useUasm() {
     }
   }
 
-  function openSync(skill: Skill) {
-    setSelectedSkill(skill);
+  function openSync(skills: Skill[]) {
+    setSyncSkills(skills);
     setSelectedAgents(state?.agents.filter((agent) => agent.detected && !agent.usesGlobalDirectory).map((agent) => agent.id) ?? []);
   }
 
   async function runSync() {
-    if (!selectedSkill) return;
-    setBusy("Synchronizing skill...");
+    if (syncSkills.length === 0) return;
+    setBusy(syncSkills.length === 1 ? "Synchronizing skill..." : `Synchronizing ${syncSkills.length} skills...`);
     setError("");
     try {
-      const agents = await invoke<Agent[]>("sync_skill", {
-        skillPath: selectedSkill.path,
-        agentIds: selectedAgents,
-        mode: syncMode,
-      });
-      setState((current) => current ? { ...current, agents } : current);
-      setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
-      setStatusMessage(`Synchronized "${selectedSkill.name}".`);
-      setSelectedSkill(null);
+      for (const skill of syncSkills) {
+        const agents = await invoke<Agent[]>("sync_skill", { skillPath: skill.path, agentIds: selectedAgents, mode: syncMode });
+        setState((current) => current ? { ...current, agents } : current);
+        // If a later skill fails, only those that are left are tried again.
+        setSyncSkills((current) => current.filter((item) => item.id !== skill.id));
+      }
+      setStatusMessage(syncSkills.length === 1 ? `Synchronized "${syncSkills[0].name}".` : `Synchronized ${syncSkills.length} skills.`);
     } catch (reason) {
       setError(String(reason));
     } finally {
+      await invoke<CapabilityEntry[]>("get_capability_matrix").then(setCapabilities).catch((reason) => setError(String(reason)));
       setBusy("");
     }
   }
@@ -782,8 +809,10 @@ export function useUasm() {
     busy,
     error,
     setError,
-    selectedSkill,
-    setSelectedSkill,
+    syncSkills,
+    setSyncSkills,
+    tagSkill,
+    setTagSkill,
     selectedSkillIds,
     setSelectedSkillIds,
     selectedAgents,
@@ -843,6 +872,7 @@ export function useUasm() {
     previewSource,
     previewCustomRepository,
     installStagedSkill,
+    installStagedSkills,
     chooseStorage,
     importSkill,
     importZipFile,
@@ -851,7 +881,7 @@ export function useUasm() {
     removeGitHubToken,
     exportSkills,
     editSkillCategory,
-    editSkillTags,
+    saveSkillTags,
     setAgentDirectory,
     useOwnFolders,
     retryStorage,

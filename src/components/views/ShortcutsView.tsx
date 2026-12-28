@@ -2,7 +2,7 @@ import { useState } from "react";
 import { agentOptions } from "../../utils/agents";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Hint } from "../ui/Hint";
-import { Alert, Monogram } from "../ui/controls";
+import { Alert, SkillDot } from "../ui/controls";
 
 export function ShortcutsView({ app, state }: ViewProps) {
   const {
@@ -57,7 +57,7 @@ export function ShortcutsView({ app, state }: ViewProps) {
             return (
               <div key={skill.id}>
                 <button type="button" className="row" aria-expanded={open} aria-label={`Shortcut and agent for ${skill.name}`} onClick={() => setOpenId(open ? "" : skill.id)}>
-                  <Monogram name={skill.name} />
+                  <SkillDot name={skill.name} />
                   <span className="row-text"><strong>{skill.name}</strong></span>
                   {target && <span className="value">{target.name}</span>}
                   {binding && !binding.registered && <span className="tag risk-medium">Not working</span>}

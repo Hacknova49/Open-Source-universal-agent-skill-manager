@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Hint } from "../ui/Hint";
-import { Monogram, SearchField } from "../ui/controls";
+import { Monogram, SearchField, SkillDot } from "../ui/controls";
 
 export function SourcesView({ app, state }: ViewProps) {
   const {
@@ -49,7 +49,7 @@ export function SourcesView({ app, state }: ViewProps) {
             const installed = state.skills.some((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
             return (
               <article className="row" key={item.id}>
-                <Monogram name={item.name} />
+                <SkillDot name={item.name} />
                 <span className="row-text"><strong>{item.name}</strong><small title={`${item.installs.toLocaleString()} installs`}>{item.source}</small></span>
                 <button type="button" className="link-button" onClick={() => openUrl(`https://github.com/${item.source}`).catch((reason) => setError(String(reason)))}>GitHub</button>
                 {installed ? <span className="tag success">In library</span> : <button type="button" className="secondary" aria-label={`Preview ${item.name} from ${item.source}`} onClick={() => previewMarketplaceSkill(item)} disabled={busy}>Preview</button>}

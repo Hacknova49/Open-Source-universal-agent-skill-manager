@@ -83,6 +83,19 @@ button.tag { background: var(--accent-soft); color: var(--accent-text); }
 .tag:is(.success, .risk-low, .switch-add, .capability-installed, .capability-global, .capability-enabled) { background: var(--green-soft); color: var(--green); }
 .tag:is(.risk-medium, .switch-replace, .switch-keep) { background: var(--amber-soft); color: var(--amber); }
 .tag:is(.risk-high, .capability-broken) { background: var(--red-soft); color: var(--red); }
+.pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 10px; padding: 2px 9px; }
+.pill svg { width: 11px; height: 11px; }
+.pill > button { display: grid; margin-right: -4px; border: 0; border-radius: 50%; background: transparent; padding: 2px; }
+.pill > button:hover { background: var(--fill-strong); }
+.pill.tag-blue { background: light-dark(#dcebff, #1d3a5f); color: light-dark(#0b4fa8, #a6cfff); }
+.pill.tag-indigo { background: light-dark(#e6e5ff, #35336b); color: light-dark(#4338b8, #c6c4ff); }
+.pill.tag-purple { background: light-dark(#f1e3fc, #48295c); color: light-dark(#7a28ab, #e2bdf8); }
+.pill.tag-pink { background: light-dark(#ffe1e8, #5c2435); color: light-dark(#b01743, #ffb8c9); }
+.pill.tag-orange { background: light-dark(#ffead3, #563614); color: light-dark(#8f4100, #ffcb96); }
+.pill.tag-green { background: light-dark(#d9f4e1, #1c4a2b); color: light-dark(#14632b, #9be6b1); }
+.pill.tag-teal { background: light-dark(#d8f1f4, #174852); color: light-dark(#0c5d69, #9adfea); }
+button.pill:hover { filter: brightness(.96); }
+.pill.add-tag { background: transparent; box-shadow: inset 0 0 0 1px var(--border); color: var(--muted); }
 kbd { display: inline-block; border-radius: 5px; background: var(--fill-strong); color: var(--tag-text); padding: 1px 6px; font: 500 11px/1.5 var(--font); white-space: nowrap; }
 
 /* App-icon style tile */
@@ -133,7 +146,6 @@ kbd { display: inline-block; border-radius: 5px; background: var(--fill-strong);
 .notice strong { color: var(--text); }
 .panel .notice { margin: 0; background: var(--fill); box-shadow: none; }
 .warning-text { color: var(--amber); font-size: 12px; }
-.ok-text { color: var(--green); font-size: 12px; }
 .path { border-radius: 7px; background: var(--fill); color: var(--muted); padding: 7px 10px; font: 11.5px/1.5 var(--mono); overflow-wrap: anywhere; user-select: text; }
 .empty { min-height: 170px; display: grid; place-content: center; justify-items: center; gap: 4px; padding: 24px; color: var(--muted); text-align: center; }
 .empty strong { color: var(--text); font-size: 15px; }

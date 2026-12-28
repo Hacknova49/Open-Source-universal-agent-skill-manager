@@ -16,14 +16,14 @@ jobs:
     env:
       TARGET_TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Check that the tag matches the app version
         shell: pwsh
@@ -33,6 +33,13 @@ jobs:
             throw "The tag is $env:TARGET_TAG, but the app version is $version."
           }
 
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      # Runs after the packages and tests, so their code cannot read the certificate.
       # Without a certificate the installer is built unsigned, and the release notes say so.
       - name: Restore signing certificate
         shell: pwsh
@@ -50,16 +57,11 @@ jobs:
           $pfxPath = Join-Path $env:RUNNER_TEMP "uasm-code-signing.pfx"
           [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_BASE64))
           "WINDOWS_PFX_PATH=$pfxPath" >> $env:GITHUB_ENV
-          "WINDOWS_PFX_PASSWORD=$env:PFX_PASSWORD" >> $env:GITHUB_ENV
           "REQUIRE_WINDOWS_SIGNATURE=1" >> $env:GITHUB_ENV
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Test
-        run: npm test
-
       - name: Build Windows installer
+        env:
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: npm run tauri -- build --bundles nsis
 
       - name: Verify installer
@@ -89,7 +91,7 @@ jobs:
           "CHECKSUM_PATH=$($env:RUNNER_TEMP)\$($installerName).sha256" >> $env:GITHUB_ENV
 
       - name: Attest installer
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: ${{ env.INSTALLER_PATH }}
 

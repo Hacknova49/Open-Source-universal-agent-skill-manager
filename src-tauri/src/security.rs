@@ -4,37 +4,60 @@ use super::*;
 
 pub(crate) const SECURITY_DISCLAIMER: &str = "Static checks can produce false positives and cannot prove a skill safe. Dependency checks use the public OSV service when network access is available; versions and private dependencies may not be fully represented. No skill files or scripts were executed.";
 
+const DEPENDENCY_MANIFESTS: [&str; 3] = ["package.json", "requirements.txt", "Cargo.toml"];
+
+/// Larger files are not read whole.
+const MAX_INSPECTED_BYTES: u64 = 1_048_576;
+
+fn read_manifest(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_INSPECTED_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MAX_INSPECTED_BYTES).then_some(text)
+}
+
+fn is_named(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case(name))
+}
+
+fn in_installed_packages(folder: &Path) -> bool {
+    folder
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules"))
+}
+
 /// Dependencies with an exact version as (ecosystem, name, version), and problems that keep
-/// others from being checked.
+/// others from being checked. `manifests` are relative to the skill folder `path`.
 pub(crate) fn collect_dependencies(
     path: &Path,
+    manifests: &[PathBuf],
 ) -> (Vec<(String, String, String)>, Vec<SecurityFinding>) {
     let mut dependencies = Vec::new();
     let mut findings = Vec::new();
     let mut read = |name: &str, collect: &mut dyn FnMut(&str) -> Option<usize>| {
-        let manifest = path.join(name);
-        if !manifest.is_file() {
-            return;
+        for manifest in manifests.iter().filter(|manifest| is_named(manifest, name)) {
+            let unchecked = read_manifest(&path.join(manifest)).and_then(|text| collect(&text));
+            let description = match unchecked {
+                Some(0) => continue,
+                Some(count) => format!(
+                    "{count} dependencies have no exact version, so they were not checked for known vulnerabilities."
+                ),
+                None => {
+                    "The dependencies could not be read, so they were not checked for known vulnerabilities."
+                        .into()
+                }
+            };
+            findings.push(SecurityFinding {
+                category: "Unchecked dependencies".into(),
+                severity: "medium".into(),
+                file: manifest.to_string_lossy().to_string(),
+                description,
+            });
         }
-        let unchecked = fs::read_to_string(&manifest)
-            .ok()
-            .and_then(|text| collect(&text));
-        let description = match unchecked {
-            Some(0) => return,
-            Some(count) => format!(
-                "{count} dependencies have no exact version, so they were not checked for known vulnerabilities."
-            ),
-            None => {
-                "The dependencies could not be read, so they were not checked for known vulnerabilities."
-                    .into()
-            }
-        };
-        findings.push(SecurityFinding {
-            category: "Unchecked dependencies".into(),
-            severity: "medium".into(),
-            file: name.into(),
-            description,
-        });
     };
     read("package.json", &mut |text| {
         let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
@@ -101,10 +124,71 @@ pub(crate) fn collect_dependencies(
     (dependencies, findings)
 }
 
-pub(crate) fn check_dependency_vulnerabilities(path: &Path) -> Vec<SecurityFinding> {
-    let (dependencies, mut findings) = collect_dependencies(path);
+pub(crate) fn check_dependency_vulnerabilities(
+    path: &Path,
+    manifests: &[PathBuf],
+) -> Vec<SecurityFinding> {
+    let (dependencies, mut findings) = collect_dependencies(path, manifests);
     if !dependencies.is_empty() {
         findings.extend(query_known_vulnerabilities(&dependencies));
+    }
+    findings
+}
+
+/// Reads the OSV answer, which has one result for each dependency, in the same order.
+pub(crate) fn vulnerability_findings(
+    response: &serde_json::Value,
+    dependencies: &[(String, String, String)],
+) -> Vec<SecurityFinding> {
+    let finding = |severity: &str, description: String| SecurityFinding {
+        category: "Dependency vulnerabilities".into(),
+        severity: severity.into(),
+        file: "Dependency manifests".into(),
+        description,
+    };
+    let results = response
+        .get("results")
+        .and_then(serde_json::Value::as_array)
+        .filter(|results| results.len() == dependencies.len());
+    let Some(results) = results else {
+        return vec![finding(
+            "medium",
+            "The vulnerability response was incomplete, so the dependencies were not checked."
+                .into(),
+        )];
+    };
+    let mut findings = Vec::new();
+    for ((ecosystem, name, _), result) in dependencies.iter().zip(results) {
+        let vulnerabilities = result
+            .get("vulns")
+            .and_then(serde_json::Value::as_array)
+            .filter(|vulnerabilities| !vulnerabilities.is_empty());
+        let Some(vulnerabilities) = vulnerabilities else {
+            continue;
+        };
+        let ids = vulnerabilities
+            .iter()
+            .filter_map(|vulnerability| vulnerability.get("id"))
+            .filter_map(serde_json::Value::as_str)
+            .take(5)
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.push(finding(
+            "high",
+            format!(
+                "{ecosystem} dependency '{name}' matched known vulnerability record(s): {}",
+                if ids.is_empty() { "unknown ID" } else { &ids }
+            ),
+        ));
+    }
+    if findings.is_empty() {
+        findings.push(finding(
+            "low",
+            format!(
+                "Checked {} exactly pinned dependencies (version ranges are not checked); OSV returned no known vulnerability matches.",
+                dependencies.len()
+            ),
+        ));
     }
     findings
 }
@@ -155,52 +239,7 @@ pub(crate) fn query_known_vulnerabilities(
     match response.and_then(|response| response.error_for_status()) {
         Ok(response) => match response.bytes() {
             Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                Ok(value) => {
-                    let mut findings = Vec::new();
-                    if let Some(results) =
-                        value.get("results").and_then(serde_json::Value::as_array)
-                    {
-                        for (index, result) in results.iter().enumerate() {
-                            if let Some(vulnerabilities) =
-                                result.get("vulns").and_then(serde_json::Value::as_array)
-                            {
-                                if !vulnerabilities.is_empty() {
-                                    let (ecosystem, name, _) = &dependencies[index];
-                                    let ids = vulnerabilities
-                                        .iter()
-                                        .filter_map(|vulnerability| vulnerability.get("id"))
-                                        .filter_map(serde_json::Value::as_str)
-                                        .take(5)
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    findings.push(SecurityFinding {
-                                        category: "Dependency vulnerabilities".into(),
-                                        severity: "high".into(),
-                                        file: "Dependency manifests".into(),
-                                        description: format!(
-                                            "{} dependency '{}' matched known vulnerability record(s): {}",
-                                            ecosystem,
-                                            name,
-                                            if ids.is_empty() { "unknown ID" } else { &ids }
-                                        ),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    if findings.is_empty() {
-                        findings.push(SecurityFinding {
-                            category: "Dependency vulnerabilities".into(),
-                            severity: "low".into(),
-                            file: "Dependency manifests".into(),
-                            description: format!(
-                                "Checked {} exactly pinned dependencies (version ranges are not checked); OSV returned no known vulnerability matches.",
-                                dependencies.len()
-                            ),
-                        });
-                    }
-                    findings
-                }
+                Ok(value) => vulnerability_findings(&value, dependencies),
                 Err(error) => vec![SecurityFinding {
                     category: "Dependency vulnerabilities".into(),
                     severity: "medium".into(),
@@ -356,6 +395,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
         read_skill_metadata(path).ok_or_else(|| "Could not read skill metadata".to_string())?;
     let mut findings = Vec::new();
     let mut pending = vec![(path.to_path_buf(), PathBuf::new())];
+    let mut manifests = Vec::new();
     let mut scanned = 0usize;
     while let Some((directory, relative)) = pending.pop() {
         for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
@@ -373,6 +413,15 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 continue;
             }
             if metadata.is_dir() {
+                // Every installed package has its own manifest, so they are reported once.
+                if is_named(&relative_path, "node_modules") && !in_installed_packages(&relative) {
+                    findings.push(SecurityFinding {
+                        category: "Unchecked dependencies".into(),
+                        severity: "medium".into(),
+                        file: relative_path.to_string_lossy().to_string(),
+                        description: "The dependencies of the packages installed in this folder were not checked for known vulnerabilities.".into(),
+                    });
+                }
                 pending.push((file_path, relative_path));
                 continue;
             }
@@ -382,6 +431,13 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     "Skill contains more than 2,000 files; inspection stopped at the safety limit"
                         .into(),
                 );
+            }
+            if DEPENDENCY_MANIFESTS
+                .iter()
+                .any(|name| is_named(&file_path, name))
+                && !in_installed_packages(&relative)
+            {
+                manifests.push(relative_path.clone());
             }
             let extension = file_path
                 .extension()
@@ -405,17 +461,17 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
             }
             let file = fs::File::open(&file_path).map_err(|error| error.to_string())?;
             let mut bytes = Vec::new();
-            file.take(1_048_577)
+            file.take(MAX_INSPECTED_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|error| error.to_string())?;
-            if bytes.len() > 1_048_576 {
+            if bytes.len() as u64 > MAX_INSPECTED_BYTES {
                 findings.push(SecurityFinding {
                     category: "Inspection limits".into(),
                     severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
                     description: "Only the first 1 MiB of this file was inspected.".into(),
                 });
-                bytes.truncate(1_048_576);
+                bytes.truncate(MAX_INSPECTED_BYTES as usize);
             }
             let program = PROGRAM_EXTENSIONS.contains(&extension.as_str());
             if program
@@ -431,7 +487,9 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                             .into(),
                 });
             }
-            if bytes.contains(&0)
+            let text = decode_text(&bytes).to_ascii_lowercase();
+            // Checked after decoding, because UTF-16 text has a zero in most characters.
+            if text.contains('\0')
                 && ![
                     "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "woff", "woff2", "ttf",
                 ]
@@ -444,7 +502,6 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     description: "File contains NUL bytes and needs manual review.".into(),
                 });
             }
-            let text = decode_text(&bytes).to_ascii_lowercase();
             // Line breaks and extra spaces must not hide a phrase.
             let phrases = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let mut add = |category: &str, severity: &str, description: &str| {
@@ -542,7 +599,8 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
         }
     }
 
-    findings.extend(check_dependency_vulnerabilities(path));
+    manifests.sort();
+    findings.extend(check_dependency_vulnerabilities(path, &manifests));
 
     let risk_level = if findings.iter().any(|finding| finding.severity == "high") {
         "high"

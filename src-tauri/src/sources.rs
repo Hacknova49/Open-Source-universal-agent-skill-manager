@@ -309,8 +309,8 @@ pub(crate) fn add_skill_source(
     }
     let parsed =
         reqwest::Url::parse(url.trim()).map_err(|error| format!("Invalid source URL: {error}"))?;
-    if !["http", "https"].contains(&parsed.scheme()) || parsed.host_str().is_none() {
-        return Err("Source URL must use HTTP or HTTPS and include a host".into());
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return Err("Source URL must use HTTPS and include a host".into());
     }
     let id = format!("{:x}", simple_hash(parsed.as_str()));
     db()?.execute(
@@ -349,6 +349,9 @@ pub(crate) fn preview_github_source_blocking(
     preview_repository(&repository_url, None)
 }
 
+pub(crate) const USER_AGENT: &str =
+    concat!("Universal-Agent-Skill-Manager/", env!("CARGO_PKG_VERSION"));
+
 /// Downloads a repository at a branch, tag or commit; an empty reference is its default
 /// branch.
 pub(crate) fn download_github_archive(
@@ -358,13 +361,20 @@ pub(crate) fn download_github_archive(
 ) -> Result<Vec<u8>, String> {
     let mut url = format!("https://api.github.com/repos/{owner}/{repository}/zipball");
     for segment in reference {
+        if matches!(segment.as_str(), "" | "." | "..")
+            || segment
+                .chars()
+                .any(|c| matches!(c, '?' | '#' | '\\') || c.is_control())
+        {
+            return Err("GitHub reference contains an invalid path segment".into());
+        }
         url.push('/');
         url.push_str(segment);
     }
     download_https_archive(
         &url,
         50 * 1024 * 1024,
-        "Universal-Agent-Skill-Manager/0.1",
+        USER_AGENT,
         get_github_token()?.as_deref(),
         true,
     )
@@ -407,13 +417,7 @@ pub(crate) async fn preview_skill_archive(url: String) -> Result<Vec<StagedSkill
 }
 
 pub(crate) fn preview_skill_archive_blocking(url: String) -> Result<Vec<StagedSkill>, String> {
-    let bytes = download_https_archive(
-        url.trim(),
-        50 * 1024 * 1024,
-        "Universal-Agent-Skill-Manager/0.1",
-        None,
-        true,
-    )?;
+    let bytes = download_https_archive(url.trim(), 50 * 1024 * 1024, USER_AGENT, None, true)?;
     let name = reqwest::Url::parse(url.trim())
         .ok()
         .and_then(|url| {

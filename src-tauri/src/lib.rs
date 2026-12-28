@@ -191,6 +191,7 @@ pub fn run() {
             sources::preview_github_source,
             sources::preview_skill_archive,
             archive::install_staged_skill,
+            archive::install_staged_skills,
             security::inspect_skill,
             security::get_security_reports,
             library::set_skill_category,

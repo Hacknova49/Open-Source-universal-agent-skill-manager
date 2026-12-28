@@ -494,11 +494,12 @@ pub(crate) async fn install_staged_skill(staged_path: String) -> Result<Vec<Skil
         .map_err(|error| format!("Skill installation task failed: {error}"))?
 }
 
-pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<Skill>, String> {
-    let _guard = lock_library();
-    let storage =
-        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
-    let skill_storage = skills_root(&storage);
+/// Copies a reviewed skill into the library. Returns its new folder, or none when the same
+/// skill is already there.
+fn copy_staged_skill(
+    staged_path: &str,
+    skill_storage: &Path,
+) -> Result<(Skill, Option<PathBuf>), String> {
     let staging_root = app_dir()?
         .join(cli::staging_name("source-staging"))
         .canonicalize()
@@ -524,22 +525,108 @@ pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<S
             let id = format!("{:x}", simple_hash(&same.to_string_lossy()));
             save_origin(&id, origin, &source_hash)?;
             let _ = fs::remove_dir_all(&source);
-            return scan_central_skills(&skill_storage);
+            return Ok((skill, None));
         }
     }
-    let destination = new_skill_destination(&skill_storage, &skill.name)?;
-    copy_directory(&source, &destination)?;
+    let destination = new_skill_destination(skill_storage, &skill.name)?;
+    if let Err(error) = copy_directory(&source, &destination) {
+        let _ = fs::remove_dir_all(&destination);
+        return Err(error);
+    }
     if let Some(origin) = &origin {
         let id = format!("{:x}", simple_hash(&destination.to_string_lossy()));
         save_origin(&id, origin, &source_hash)?;
     }
-    let report = inspect_skill_path(&destination)?;
-    persist_security_report(&report)?;
     let _ = fs::remove_dir_all(&source);
-    // Connected agents get the new skill at once.
-    if let Err(error) = reconcile_locked(SETTLE) {
-        eprintln!("{error}");
+    Ok((skill, Some(destination)))
+}
+
+pub(crate) fn install_staged_skill_blocking(staged_path: String) -> Result<Vec<Skill>, String> {
+    let _guard = lock_library();
+    let storage =
+        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
+    let skill_storage = skills_root(&storage);
+    let (skill, destination) = copy_staged_skill(&staged_path, &skill_storage)?;
+    if let Some(destination) = destination {
+        let report = inspect_skill_path(&destination)?;
+        persist_security_report(&report)?;
+        // Connected agents get the new skill at once.
+        if let Err(error) = reconcile_locked(SETTLE) {
+            eprintln!("{error}");
+        }
+        record_activity("install", &format!("Installed {}", skill.name));
     }
-    record_activity("install", &format!("Installed {}", skill.name));
-    Ok(scan_central_skills(&skill_storage)?)
+    scan_central_skills(&skill_storage)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FailedInstall {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) error: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BatchInstall {
+    pub(crate) skills: Vec<Skill>,
+    /// Ids of the skills that are new in the library.
+    pub(crate) installed: Vec<String>,
+    /// How many were already in the library without a difference.
+    pub(crate) unchanged: usize,
+    pub(crate) failed: Vec<FailedInstall>,
+}
+
+/// Installs several reviewed skills. One that cannot be installed does not stop the others.
+#[tauri::command(async)]
+pub(crate) fn install_staged_skills(staged_paths: Vec<String>) -> Result<BatchInstall, String> {
+    let _guard = lock_library();
+    let storage =
+        storage_path()?.ok_or_else(|| "Choose central skill storage first".to_string())?;
+    let skill_storage = skills_root(&storage);
+    let mut destinations = Vec::new();
+    let mut unchanged = 0;
+    let mut failed = Vec::new();
+    for path in staged_paths {
+        match copy_staged_skill(&path, &skill_storage) {
+            Ok((_, Some(destination))) => destinations.push(destination),
+            Ok((_, None)) => unchanged += 1,
+            Err(error) => failed.push(FailedInstall {
+                name: Path::new(&path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                path,
+                error,
+            }),
+        }
+    }
+    // The skills are installed; a problem from here on must not look like a failed install.
+    let reports = in_parallel("inspect", &destinations, |path| {
+        Ok(inspect_skill_path(path))
+    })?;
+    for report in reports {
+        if let Err(error) = report.and_then(|report| persist_security_report(&report)) {
+            eprintln!("{error}");
+        }
+    }
+    if !destinations.is_empty() {
+        if let Err(error) = reconcile_locked(SETTLE) {
+            eprintln!("{error}");
+        }
+        let count = destinations.len();
+        let noun = if count == 1 { "skill" } else { "skills" };
+        record_activity("install", &format!("Installed {count} {noun}"));
+    }
+    Ok(BatchInstall {
+        skills: scan_central_skills(&skill_storage)?,
+        installed: destinations
+            .iter()
+            .map(|path| format!("{:x}", simple_hash(&path.to_string_lossy())))
+            .collect(),
+        unchanged,
+        failed,
+    })
 }

@@ -460,7 +460,7 @@ pub(crate) fn backup_and_write_contents(path: &Path, serialized: &[u8]) -> Resul
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
-        .as_millis();
+        .as_nanos();
     let backup = parent.join(format!(".{file_name}.uasm-backup-{timestamp}"));
     let temp = parent.join(format!(".{file_name}.uasm-temp-{timestamp}"));
     let displaced = parent.join(format!(".{file_name}.uasm-old-{timestamp}"));
@@ -560,15 +560,7 @@ pub(crate) fn get_mcp_configurations() -> Result<Vec<McpConfiguration>, String> 
         } else {
             Vec::new()
         };
-        let duplicate_counts: HashMap<String, usize> =
-            server_details
-                .iter()
-                .fold(HashMap::new(), |mut counts, detail| {
-                    *counts.entry(detail.name.clone()).or_insert(0) += 1;
-                    counts
-                });
         for detail in &mut server_details {
-            detail.duplicate = duplicate_counts.get(&detail.name).copied().unwrap_or(0) > 1;
             detail.credential_stored = mcp_credential_entry(&path, &detail.name)
                 .and_then(|entry| {
                     entry

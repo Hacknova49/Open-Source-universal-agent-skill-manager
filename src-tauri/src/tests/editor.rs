@@ -18,7 +18,7 @@ fn created_skills_have_valid_frontmatter_and_reach_connected_agents() {
     connect(&["claude"], true, true);
 
     let what = "Reads \"PDF\" files: it's #1 \\ fast\nand - safe";
-    let created = create("PDF Tools_v2", what, "When the user has a 'PDF'").unwrap();
+    let created = create("PDF Tools_v2", what, "WHEN the user has a 'PDF'").unwrap();
     let folder = home.skills().join("pdf-tools-v2");
     assert_eq!(created.path, text(&folder));
     assert_eq!(created.warnings, Vec::<String>::new());

@@ -9,27 +9,29 @@ export function SyncDialog({ app }: ViewProps) {
     detectedAgents,
     runSync,
     selectedAgents,
-    selectedSkill,
     setSelectedAgents,
-    setSelectedSkill,
     setSyncMode,
+    setSyncSkills,
     syncMode,
+    syncSkills,
   } = app;
-  if (!selectedSkill) return null;
-  const close = () => setSelectedSkill(null);
+  if (syncSkills.length === 0) return null;
+  const close = () => setSyncSkills([]);
+  const several = syncSkills.length > 1;
+  const name = several ? `${syncSkills.length} skills` : syncSkills[0].name;
 
   return (
     <Dialog
-      label={`Synchronize ${selectedSkill.name}`}
+      label={`Synchronize ${name}`}
       eyebrow="Synchronize"
-      title={selectedSkill.name}
+      title={name}
       onClose={close}
       footer={<>
         <button type="button" className="secondary" onClick={close}>Cancel</button>
-        <button type="button" className="primary" onClick={runSync} disabled={busy !== "" || selectedAgents.length === 0}>Sync skill</button>
+        <button type="button" className="primary" onClick={runSync} disabled={busy !== "" || selectedAgents.length === 0}>{several ? "Sync skills" : "Sync skill"}</button>
       </>}
     >
-      <p>Choose the agents that should get this skill.</p>
+      <p>Choose the agents that should get {several ? "these skills" : "this skill"}.</p>
       <div className="choices">
         {detectedAgents.map((agent) => (
           <label key={agent.id} className={agent.usesGlobalDirectory ? "disabled" : ""}>

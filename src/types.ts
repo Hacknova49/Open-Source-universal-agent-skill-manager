@@ -113,6 +113,14 @@ export type StagedSkill = {
   securityReport: SecurityReport;
 };
 
+export type BatchInstall = {
+  skills: Skill[];
+  /** Ids of the skills that are new in the library. */
+  installed: string[];
+  unchanged: number;
+  failed: { path: string; name: string; error: string }[];
+};
+
 export type McpConfiguration = {
   id: string;
   label: string;

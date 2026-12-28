@@ -4,7 +4,7 @@ import type { ViewProps } from "../../hooks/useUasm";
 import type { Activity } from "../../types";
 import { AgentLogo } from "../ui/AgentLogo";
 import { Hint } from "../ui/Hint";
-import { Monogram } from "../ui/controls";
+import { SkillDot } from "../ui/controls";
 
 export function DashboardView({ app, state, activity }: ViewProps & { activity: Activity[] }) {
   const {
@@ -65,7 +65,7 @@ export function DashboardView({ app, state, activity }: ViewProps & { activity: 
             {state.skills.length === 0 && <div className="empty"><strong>No skills yet</strong><p>Import one to get started.</p></div>}
             {state.skills.slice(0, 5).map((skill) => (
               <button type="button" className="row" key={skill.id} title={skill.description} onClick={() => openLauncher(skill.id)}>
-                <Monogram name={skill.name} />
+                <SkillDot name={skill.name} />
                 <span className="row-text"><strong>{skill.name}</strong></span>
                 <ChevronRight className="chevron" aria-hidden />
               </button>

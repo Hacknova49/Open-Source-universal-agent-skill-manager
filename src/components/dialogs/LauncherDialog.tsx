@@ -1,7 +1,7 @@
 import { Search, X } from "lucide-react";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Overlay } from "../ui/Dialog";
-import { Monogram } from "../ui/controls";
+import { SkillDot } from "../ui/controls";
 
 export function LauncherDialog({ app, state }: ViewProps) {
   const {
@@ -32,7 +32,7 @@ export function LauncherDialog({ app, state }: ViewProps) {
       <div className="spotlight-results">
         {shown.map((skill) => (
           <button type="button" className={launcherSkillId === skill.id ? "spotlight-item selected" : "spotlight-item"} aria-pressed={launcherSkillId === skill.id} key={skill.id} onClick={() => setLauncherSkillId(skill.id)}>
-            <Monogram name={skill.name} />
+            <SkillDot name={skill.name} />
             <span><strong>{skill.name}</strong><small>{skill.description}</small></span>
           </button>
         ))}

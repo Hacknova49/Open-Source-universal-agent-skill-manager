@@ -1,7 +1,7 @@
 import { RotateCw } from "lucide-react";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Hint } from "../ui/Hint";
-import { Monogram } from "../ui/controls";
+import { SkillDot } from "../ui/controls";
 
 export function SecurityView({ app, state }: ViewProps) {
   const { inspectSkill, securityReports, setActiveSecurityReport } = app;
@@ -15,7 +15,7 @@ export function SecurityView({ app, state }: ViewProps) {
           const report = securityReports.find((item) => item.skillId === skill.id);
           return (
             <div className="row" key={skill.id}>
-              <Monogram name={skill.name} />
+              <SkillDot name={skill.name} />
               <span className="row-text"><strong>{skill.name}</strong></span>
               {report ? <>
                 <button type="button" className={`tag risk-${report.riskLevel}`} aria-label={`Details for ${skill.name}: ${report.riskLevel} risk`} title={`${report.findings.length} ${report.findings.length === 1 ? "finding" : "findings"}. Show details`} onClick={() => setActiveSecurityReport(report)}>{report.riskLevel} risk</button>

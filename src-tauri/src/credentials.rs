@@ -64,6 +64,12 @@ impl CredentialLauncher {
 
     /// Runs the server until it exits, connected to this process's input and output.
     pub(crate) fn run(&self) -> Result<i32, String> {
+        if self.command.trim().is_empty() {
+            return Err("the server command is empty".into());
+        }
+        if !is_environment_variable_name(&self.variable) {
+            return Err("the environment variable name is not allowed".into());
+        }
         let secret = keyring::Entry::new("Universal Agent Skill Manager", &self.account)
             .and_then(|entry| entry.get_password())
             .map_err(|error| format!("could not read the saved credential: {error}"))?;
@@ -113,9 +119,42 @@ pub(crate) fn find_program(command: &str) -> PathBuf {
 }
 
 pub(crate) fn is_environment_variable_name(name: &str) -> bool {
+    const BLOCKED: &[&str] = &[
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "SYSTEMROOT",
+        "WINDIR",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "RUBYOPT",
+        "RUBYLIB",
+        "PERL5OPT",
+        "PERL5LIB",
+        "BASH_ENV",
+        "ENV",
+        "PROMPT_COMMAND",
+        "IFS",
+        "GIT_SSH_COMMAND",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_EXEC_PATH",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+    ];
     !name.starts_with(|c: char| c.is_ascii_digit())
         && !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !BLOCKED.contains(&name.to_ascii_uppercase().as_str())
 }
 
 /// Makes the configuration start `name` through UASM, so it receives the saved credential.

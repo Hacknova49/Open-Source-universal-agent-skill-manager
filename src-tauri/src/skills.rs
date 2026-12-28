@@ -8,7 +8,11 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         return None;
     }
     let folder_name = dir.file_name()?.to_string_lossy().to_string();
-    let bytes = fs::read(&skill_file).unwrap_or_default();
+    // The metadata is at the start, so a huge file is not read whole.
+    let mut bytes = Vec::new();
+    if let Ok(file) = fs::File::open(&skill_file) {
+        let _ = file.take(1024 * 1024).read_to_end(&mut bytes);
+    }
     let text = String::from_utf8_lossy(&bytes);
     let (frontmatter, body) = split_frontmatter(&text);
     let mut name = folder_name;

@@ -314,7 +314,7 @@ pub(crate) fn read_skill_document(skill_path: String) -> Result<String, String> 
         .join("SKILL.md")
         .canonicalize()
         .map_err(|error| format!("SKILL.md could not be opened: {error}"))?;
-    let mut roots = vec![app_dir()?.join("source-staging")];
+    let mut roots = vec![app_dir()?.join(cli::staging_name("source-staging"))];
     if let Some(storage) = storage_path()? {
         roots.push(skills_root(&storage));
     }

@@ -272,7 +272,8 @@ fn full_description(what: &str, when: &str) -> String {
     let when = if lower.starts_with("use ") {
         when.to_string()
     } else if lower.starts_with("when ") || lower.starts_with("whenever ") {
-        format!("Use w{}", when.get(1..).unwrap_or_default())
+        let (word, rest) = when.split_once(' ').unwrap_or((when, ""));
+        format!("Use {} {rest}", word.to_lowercase())
     } else {
         format!("Use when {when}")
     };
@@ -355,6 +356,9 @@ pub(crate) fn create_skill(
     let wanted = safe_destination_name(&name.replace(['.', '_'], "-"));
     if wanted.is_empty() {
         return Err("Enter a name with at least one letter or number".into());
+    }
+    if wanted.chars().count() > 64 {
+        return Err("The name can have at most 64 characters".into());
     }
     let mut created = {
         let _guard = lock_library();

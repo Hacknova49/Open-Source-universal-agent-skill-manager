@@ -280,6 +280,72 @@ describe("finding, updating and grouping skills", () => {
   });
 });
 
+describe("skill cards", () => {
+  it("adds and removes tags of a skill", async () => {
+    const tagged = { ...skill("a"), tags: ["old"] };
+    answers.get_app_state = { ...ready, skills: [tagged, { ...skill("b"), tags: ["docs"] }] };
+    answers.set_skill_tags = (args: Arguments) => [{ ...tagged, tags: args.tags as string[] }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    fireEvent.click(await screen.findByLabelText("Edit tags of Skill a"));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.click(dialog.getByLabelText("Remove tag old"));
+    fireEvent.click(dialog.getByLabelText("Add tag docs"));
+    fireEvent.change(dialog.getByLabelText("New tag"), { target: { value: "#security, Docs," } });
+    fireEvent.change(dialog.getByLabelText("New tag"), { target: { value: "not entered yet" } });
+    fireEvent.click(dialog.getByText("Save tags"));
+    expect(await screen.findByTitle("Show skills tagged security")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls("set_skill_tags")).toEqual([{ skillId: "a", tags: ["docs", "security", "not entered yet"] }]);
+  });
+
+  it("shows the logos of the agents that have the skill, and turns it on for others", async () => {
+    const entry = (agentId: string, status: string) => ({ skillId: "a", skillName: "Skill a", agentId, agentName: agentId, status, managed: false, connected: true, detail: "" });
+    const connected = { ...claude, connected: true, usesGlobalDirectory: true };
+    answers.get_app_state = { ...ready, agents: [connected, { ...connected, id: "gemini", name: "Gemini CLI" }] };
+    answers.get_capability_matrix = [entry("claude", "enabled"), entry("gemini", "available")];
+    answers.set_global_skill_enabled = [entry("claude", "enabled"), entry("gemini", "enabled")];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    expect(await screen.findByRole("img", { name: "Claude Code" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "Gemini CLI" })).toBeNull();
+    fireEvent.click(screen.getByLabelText("Add Skill a to an agent"));
+    fireEvent.click(screen.getByText("Turn on for Gemini CLI"));
+    expect(await screen.findByRole("img", { name: "Gemini CLI" })).toBeTruthy();
+    expect(screen.queryByLabelText("Add Skill a to an agent")).toBeNull();
+  });
+});
+
+describe("installing several skills", () => {
+  const staged = (id: string, riskLevel: string) => ({ skill: { ...skill(id), path: `C:\\staged\\${id}` }, securityReport: { skillId: id, skillName: id, riskLevel, findings: [], disclaimer: "" } });
+
+  it("can skip high-risk skills, and synchronizes the others together", async () => {
+    answers.preview_local_skill = [staged("b", "low"), staged("c", "medium"), staged("d", "high")];
+    answers.install_staged_skills = { skills: [skill("a"), skill("b"), skill("c")], installed: ["b", "c"], unchanged: 0, failed: [] };
+    answers.sync_skill = [claude];
+    render(<App />);
+    fireEvent.click(await screen.findByText("Import skill"));
+    expect(await screen.findByText("Install all (3)")).toBeTruthy();
+    fireEvent.click(screen.getByText("Install without high risk (2)"));
+    fireEvent.click(await screen.findByText("Sync skills"));
+    await waitFor(() => expect(calls("sync_skill")).toHaveLength(2));
+    expect(calls("install_staged_skills")).toEqual([{ stagedPaths: ["C:\\staged\\b", "C:\\staged\\c"] }]);
+    // The skill that was skipped is still there to review.
+    expect(screen.getByLabelText("Read SKILL.md of Skill d")).toBeTruthy();
+  });
+
+  it("says which skills could not be installed", async () => {
+    answers.preview_local_skill = [staged("a", "low"), staged("b", "low")];
+    answers.install_staged_skills = { skills: [skill("a"), skill("b")], installed: ["b"], unchanged: 0, failed: [{ path: "C:\\staged\\a", name: "a", error: "already exists" }] };
+    render(<App />);
+    fireEvent.click(await screen.findByText("Import skill"));
+    fireEvent.click(await screen.findByText("Install all (2)"));
+    expect(await screen.findByText(/a: already exists/)).toBeTruthy();
+    expect(screen.getByLabelText("Read SKILL.md of Skill a")).toBeTruthy();
+    expect(screen.queryByLabelText("Read SKILL.md of Skill b")).toBeNull();
+  });
+});
+
 describe("MCP credentials", () => {
   it("needs a variable name, so the server receives the secret", async () => {
     answers.set_mcp_credential = [mcp("API_KEY")];

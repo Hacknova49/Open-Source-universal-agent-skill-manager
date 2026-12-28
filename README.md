@@ -135,13 +135,13 @@ A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata
 
 The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Choose **View details** in the menu (•••) of a skill to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
 
-GitHub repository and ZIP imports are staged for review before installation. A GitHub link to a branch or folder (`/tree/branch/folder`) previews only that part of the repository. ZIP archives can be selected locally or downloaded from HTTPS URLs and are subject to compressed-size, extracted-size, per-file, and file-count limits. Remote hosts and redirect destinations are checked against private and local network addresses.
+GitHub repository and ZIP imports are staged for review before installation. A GitHub link to a branch or folder (`/tree/branch/folder`) previews only that part of the repository. When a preview has several skills, install them one by one, all at once, or all except those with high-risk findings. ZIP archives can be selected locally or downloaded from HTTPS URLs and are subject to compressed-size, extracted-size, per-file, and file-count limits. Remote hosts and redirect destinations are checked against private and local network addresses.
 
 Private GitHub repositories can be previewed by saving a personal access token with read-only repository contents access in the operating system credential store from the **Your sources** panel. UASM does not write the token to its settings or MCP configuration files; remove it from the same panel when it is no longer needed.
 
 When central skill storage is configured, UASM watches it for external file changes and refreshes the displayed library automatically.
 
-The same menu has **Edit category** to assign a custom category without changing the skill files. Use **Edit tags** to give a skill your own tags, and search for `#tag` to list the skills that have it. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
+The same menu has **Edit category** to assign a custom category without changing the skill files. Select **+** next to the tags on a skill's card to add or remove your own tags. Select a tag, or search for `#tag`, to list the skills that have it. The bottom of the card shows where the skill came from, its category, and the logos of the agents that have it; the **+** there gives it to another agent. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 
 Press `Ctrl+K` anywhere in the window to jump to a page, a skill, or an action by typing part of its name. The dashboard lists the most recent changes UASM made; this log stays on your computer.
 
@@ -257,7 +257,7 @@ When a skill is invoked, UASM prepares a prompt that references the skill instru
 
 ## Skill sources and security inspection
 
-UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, destructive or hidden code, network access, scripts, and programs. A skill that contains scripts is never reported as low risk, and neither is one whose dependencies could not be checked. When dependencies are found in npm, Python requirements, or Rust manifests, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
+UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, destructive or hidden code, network access, scripts, and programs. A skill that contains scripts is never reported as low risk, and neither is one whose dependencies could not be checked. When dependencies are found in npm, Python requirements, or Rust manifests, in the skill folder or any of its subfolders, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
 
 ## MCP configuration and capabilities
 

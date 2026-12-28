@@ -628,6 +628,11 @@ fn connect_agent(
                     if fs::symlink_metadata(&target).is_ok() {
                         // Not copied, so the original folder must be kept.
                         complete = false;
+                        result.warnings.push(format!(
+                            "{}: {} was not moved, because the new folder already has an item with this name",
+                            agent.name,
+                            path.display()
+                        ));
                         continue;
                     }
                     if let Err(error) = copy_entry(&path, &target) {
@@ -686,7 +691,7 @@ fn connect_agent(
     if has_folder {
         if options.import_skills && complete && !options.keep_backup {
             let bytes = storage_usage_bytes(&original);
-            match fs::remove_dir_all(&original) {
+            match remove_folder_with_links(&original) {
                 Ok(()) => result.freed_bytes += bytes,
                 Err(error) => result.warnings.push(format!(
                     "{}'s old folder could not be deleted and is kept at {}: {error}",

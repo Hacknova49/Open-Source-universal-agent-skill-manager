@@ -7,7 +7,7 @@ import { Dialog } from "../ui/Dialog";
 import { Findings } from "../ui/Findings";
 import { Hint } from "../ui/Hint";
 import { Menu } from "../ui/Menu";
-import { Monogram, SearchField } from "../ui/controls";
+import { SearchField, SkillDot } from "../ui/controls";
 
 type PartProps = { part: ReturnType<typeof useProjects>; app: Uasm; state: AppState };
 type SectionProps = PartProps & { details: ProjectDetails };
@@ -206,7 +206,7 @@ function SuggestionsSection({ part, app, state, details }: SectionProps) {
             const installed = state.skills.some((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
             return (
               <div className="row wrap" key={item.id}>
-                <Monogram name={item.name} /><span className="row-text"><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
+                <SkillDot name={item.name} /><span className="row-text"><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
                 {installed ? <span className="tag success">In library</span> : <button type="button" className="link-button" aria-label={`Preview ${item.name} from ${item.source}`} disabled={busy} onClick={() => previewResult(item, app.setStagedSkills)}>Preview</button>}
               </div>
             );

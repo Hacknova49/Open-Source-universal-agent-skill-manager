@@ -238,9 +238,9 @@ pub(crate) fn create_storage_backup() -> Result<String, String> {
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
-        .as_millis();
+        .as_nanos();
     let backup_root = backups.join(format!("uasm-backup-{timestamp}"));
-    fs::create_dir_all(&backup_root).map_err(|error| error.to_string())?;
+    fs::create_dir(&backup_root).map_err(|error| error.to_string())?;
     let result = (|| {
         let mut categories = HashMap::new();
         for skill in scan_central_skills(&skills_root)? {
@@ -310,6 +310,17 @@ pub(crate) fn restore_storage_backup(backup_path: String) -> Result<RestoreResul
         let relative = source
             .strip_prefix(&backup)
             .map_err(|error| error.to_string())?;
+        // Links could bring in files from outside the backup.
+        if source
+            .ancestors()
+            .take_while(|folder| *folder != backup.as_path())
+            .any(is_link)
+        {
+            return Err(format!(
+                "The backup contains a link instead of a folder: {}",
+                relative.display()
+            ));
+        }
         let category = category_manifest
             .get(&relative.to_string_lossy().to_string())
             .cloned()
@@ -375,6 +386,20 @@ pub(crate) fn restore_storage_backup(backup_path: String) -> Result<RestoreResul
         return Err(format!(
             "Restore failed; copied skills were rolled back: {error}"
         ));
+    }
+    // The skills are restored; a problem from here on must not look like a failure to do so.
+    let restored = plans
+        .iter()
+        .map(|(_, destination, _)| destination)
+        .collect::<Vec<_>>();
+    let reports = in_parallel("inspect", &restored, |path| Ok(inspect_skill_path(path)));
+    for report in reports.into_iter().flatten() {
+        if let Err(error) = report.and_then(|report| persist_security_report(&report)) {
+            eprintln!("{error}");
+        }
+    }
+    if let Err(error) = reconcile_locked(SETTLE) {
+        eprintln!("{error}");
     }
     Ok(RestoreResult {
         state: get_app_state()?,

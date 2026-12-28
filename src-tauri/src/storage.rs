@@ -181,13 +181,23 @@ pub(crate) fn save_storage_path(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
     let json = serde_json::json!({ "storagePath": path.to_string_lossy() });
     let settings = settings_path()?;
-    let staged = settings.with_extension("json.tmp");
-    fs::write(
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let staged = settings.with_extension(format!("json.{}-{nonce}.tmp", std::process::id()));
+    if let Err(error) = fs::write(
         &staged,
         serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    fs::rename(&staged, &settings).map_err(|e| e.to_string())
+    ) {
+        let _ = fs::remove_file(&staged);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&staged, &settings) {
+        let _ = fs::remove_file(&staged);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// Held by commands that change the library or its integrations. They run outside the
@@ -257,6 +267,9 @@ pub(crate) fn storage_usage_bytes(root: &Path) -> u64 {
 
 pub(crate) fn db() -> Result<Connection, String> {
     let conn = Connection::open(db_path()?).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
          CREATE TABLE IF NOT EXISTS agent_paths (

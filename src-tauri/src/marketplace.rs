@@ -57,14 +57,8 @@ pub(crate) fn search_marketplace(query: String) -> Result<Vec<MarketplaceSkill>,
         [("q", query), ("limit", "40")],
     )
     .map_err(|error| error.to_string())?;
-    let bytes = download_https_archive(
-        url.as_str(),
-        2 * 1024 * 1024,
-        "Universal-Agent-Skill-Manager/0.1",
-        None,
-        false,
-    )
-    .map_err(|error| format!("Could not search skills.sh: {error}"))?;
+    let bytes = download_https_archive(url.as_str(), 2 * 1024 * 1024, USER_AGENT, None, false)
+        .map_err(|error| format!("Could not search skills.sh: {error}"))?;
     parse_marketplace_results(&bytes)
 }
 

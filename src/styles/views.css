@@ -10,10 +10,6 @@
 .panel-heading > .hint { margin: 0 auto 0 -6px; }
 .panel-heading > span { display: flex; flex-wrap: wrap; justify-content: flex-end; }
 .panel-heading .search-field { width: 200px; }
-.panel-note { margin: 0 12px 10px; max-width: 88ch; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.panel-note summary { width: fit-content; }
-.panel-note dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin-top: 8px; }
-.panel-note dt { color: var(--text); font-weight: 500; }
 .rows { border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: clip; }
 .row { min-height: 46px; display: flex; align-items: center; gap: 6px 12px; padding: 8px 14px; }
 .row.top { align-items: flex-start; }
@@ -70,21 +66,38 @@ button.row:hover { background: var(--fill); }
 .card-title { min-width: 0; flex: 1; display: grid; }
 .card h3 { font-size: 13.5px; overflow-wrap: anywhere; }
 .card-title small { color: var(--muted); font-size: 12px; }
-.card > p:not(.warning-text, .ok-text) { color: var(--muted); }
+.card > p:not(.warning-text) { color: var(--muted); }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 38px; overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .card-actions { display: flex; align-items: center; gap: 7px; margin-top: auto; padding-top: 2px; }
 .card-actions .icon-button { margin-left: auto; }
-.card-actions .tags { flex-wrap: nowrap; overflow: hidden; }
-.skill .card-head input { opacity: 0; }
-:is(.skill:hover, .skill:focus-within, .selecting) .card-head input { opacity: 1; }
+
+/* A skill: coloured dot and name, text, tags, actions, then its source and agents */
+.card.skill { gap: 9px; padding-bottom: 0; }
+.skill .card-head { gap: 10px; }
+.skill .card-head .card-title { overflow: hidden; display: block; text-overflow: ellipsis; white-space: nowrap; }
+.skill-dot { width: 9px; height: 9px; flex: none; margin: 0 2px; border-radius: 50%; background: linear-gradient(var(--from), var(--to)); }
+.skill-agents { min-width: 0; display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.skill-agents > span { display: grid; }
+.skill-agents :is(.agent-logo, .tile) { width: 22px; height: 22px; border-radius: 6px; font-size: 11px; }
+.skill-agents .agent-logo :is(img, i) { width: 68%; height: 68%; }
+.skill-agents small { color: var(--muted); font-size: 12px; }
+.card-foot { min-height: 40px; display: flex; align-items: center; gap: 6px; margin: 3px -14px 0; border-top: 1px solid var(--separator); padding: 5px 8px 5px 14px; font-size: 12px; }
+.card-foot .source { flex: none; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.card-foot .source::after { content: "·"; }
+.card-foot .source svg { width: 13px; height: 13px; }
+.category { min-width: 0; overflow: hidden; border: 0; border-radius: 4px; background: transparent; padding: 0; color: var(--amber); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.category:hover { text-decoration: underline; }
 .card-actions .grow { flex: 1; }
 .skill-list { border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); overflow: clip; }
-.skill-list .card { flex-direction: row; align-items: center; gap: 12px; border-radius: 0; background: none; box-shadow: none; padding: 9px 14px; }
+.skill-list .card.skill { flex-direction: row; align-items: center; gap: 12px; border-radius: 0; background: none; box-shadow: none; padding: 9px 14px; }
 .skill-list .card + .card { border-top: 1px solid var(--separator); }
 .skill-list .card.selected { background: var(--accent-soft); }
 .skill-list .card-head { flex: 0 0 230px; min-width: 0; }
 .skill-list .card-head input { order: -1; }
+.skill-list .tags { flex: 0 1 auto; flex-wrap: nowrap; }
+.skill-list .card-foot { flex: 0 0 270px; min-height: 0; margin: 0; border: 0; padding: 0; }
+.skill-list .card-actions { order: 1; }
 .skill-list .clamp { flex: 1; min-width: 0; min-height: 0; -webkit-line-clamp: 1; }
 .skill-list .card-actions { flex: none; margin: 0; padding: 0; }
 
@@ -139,9 +152,12 @@ button.row:hover { background: var(--fill); }
 
 @media (max-width: 1050px) {
   .split { grid-template-columns: minmax(0, 1fr); }
-  .skill-list .card { flex-wrap: wrap; }
-  .skill-list .card-head { flex: 1 1 230px; }
-  .skill-list .clamp { order: 3; flex-basis: 100%; }
+  .skill-list .card.skill { flex-wrap: wrap; }
+  .skill-list .card.skill { gap: 6px 12px; }
+  .skill-list .card-head { flex: 1 1 calc(100% - 140px); }
+  .skill-list .clamp { order: 2; flex-basis: 100%; }
+  .skill-list .tags { order: 3; flex-wrap: wrap; }
+  .skill-list .card-foot { order: 4; flex: 1 1 270px; }
 }
 @media (max-width: 760px) {
   .toolbar .search-field { flex-basis: 100%; }

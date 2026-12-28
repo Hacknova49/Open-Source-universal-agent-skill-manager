@@ -811,6 +811,45 @@ fn verbatim_windows_paths_are_made_plain() {
 }
 
 #[test]
+fn several_reviewed_skills_are_installed_at_once() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    connect(&["claude"], true, true);
+    home.add_skill("taken", "mine");
+    let bytes = zip_bytes(&[
+        ("a/SKILL.md", "text a"),
+        ("b/SKILL.md", "text b"),
+        ("taken/SKILL.md", "other"),
+    ]);
+    let mut paths = stage_archive_bytes(&bytes, "pack", None)
+        .unwrap()
+        .into_iter()
+        .map(|item| item.skill.path)
+        .collect::<Vec<_>>();
+    // Only staged folders can be installed.
+    paths.push(text(&home.root.join("home")));
+    let result = install_staged_skills(paths).unwrap();
+
+    assert_eq!((result.installed.len(), result.unchanged), (2, 0));
+    assert!(
+        result
+            .installed
+            .iter()
+            .all(|id| result.skills.iter().any(|skill| skill.id == *id))
+    );
+    let mut failed = result
+        .failed
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect::<Vec<_>>();
+    failed.sort();
+    assert_eq!(failed, ["home", "taken"]);
+    assert_eq!(skill_text(&home.skills().join("taken")), "mine");
+    assert_eq!(skill_text(&own.join("a")), "text a");
+    assert_eq!(get_security_reports().unwrap().len(), 2);
+}
+
+#[test]
 fn imported_skills_without_a_name_keep_their_folder_name_and_staging_is_cleaned() {
     let home = TestHome::new();
     let source = home.root.join("my-great-skill");
@@ -1176,6 +1215,145 @@ fn scripts_and_hidden_phrases_are_never_low_risk() {
 }
 
 #[test]
+fn dependencies_in_subfolders_are_checked() {
+    let home = TestHome::new();
+    let folder = home.root.join("scanned");
+    write_skill(&folder, "---\nname: Scanned\n---\nHelpful text.");
+    let manifest = Path::new("scripts").join("requirements.txt");
+    let nested = Path::new("scripts").join("tool").join("package.json");
+    fs::create_dir_all(folder.join("scripts/tool")).unwrap();
+
+    // Unpinned dependencies are reported under the file that lists them.
+    fs::write(folder.join(&manifest), "anthropic>=0.39.0\nmcp>=1.1.0\n").unwrap();
+    let report = inspect_skill_path(&folder).unwrap();
+    assert_eq!(report.risk_level, "medium");
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.category == "Unchecked dependencies")
+        .unwrap();
+    assert_eq!(finding.file, text(&manifest));
+    assert!(finding.description.starts_with("2 dependencies"));
+
+    // Pinned ones are collected from every manifest.
+    fs::write(folder.join("requirements.txt"), "flask==3.0.0\n").unwrap();
+    fs::write(folder.join(&manifest), "mcp==1.1.0\n").unwrap();
+    fs::write(
+        folder.join(&nested),
+        r#"{"dependencies":{"react":"19.0.0"}}"#,
+    )
+    .unwrap();
+    let (dependencies, findings) =
+        collect_dependencies(&folder, &["requirements.txt".into(), manifest, nested]);
+    let names = dependencies
+        .iter()
+        .map(|(_, name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["flask", "mcp", "react"]);
+    assert!(findings.is_empty());
+}
+
+#[test]
+fn installed_packages_and_large_manifests_are_reported_as_unchecked() {
+    let home = TestHome::new();
+    let folder = home.root.join("scanned");
+    write_skill(&folder, "---\nname: Scanned\n---\nHelpful text.");
+    let package = folder.join("node_modules").join("a");
+    let nested = package.join("node_modules").join("b");
+    fs::create_dir_all(&nested).unwrap();
+    for package in [&package, &nested] {
+        let manifest = r#"{"dependencies":{"react":"^19"}}"#;
+        fs::write(package.join("package.json"), manifest).unwrap();
+    }
+    fs::write(
+        folder.join("requirements.txt"),
+        "# long\n".repeat(200 * 1024),
+    )
+    .unwrap();
+    let report = inspect_skill_path(&folder).unwrap();
+    let mut unchecked = report
+        .findings
+        .iter()
+        .filter(|finding| finding.category == "Unchecked dependencies")
+        .map(|finding| finding.file.as_str())
+        .collect::<Vec<_>>();
+    unchecked.sort();
+    assert_eq!(unchecked, ["node_modules", "requirements.txt"]);
+}
+
+#[test]
+fn incomplete_vulnerability_answers_are_not_clean() {
+    let dependencies = ["a", "b"].map(|name| ("npm".into(), name.into(), "1.0.0".into()));
+    let severity = |answer: &str| {
+        let answer = serde_json::from_str(answer).unwrap();
+        vulnerability_findings(&answer, &dependencies)[0]
+            .severity
+            .clone()
+    };
+    assert_eq!(severity(r#"{"results":[{},{}]}"#), "low");
+    assert_eq!(
+        severity(r#"{"results":[{},{"vulns":[{"id":"X"}]}]}"#),
+        "high"
+    );
+    for answer in [
+        "{}",
+        r#"{"results":[{}]}"#,
+        r#"{"results":[{},{},{"vulns":[{}]}]}"#,
+    ] {
+        assert_eq!(severity(answer), "medium", "{answer}");
+    }
+}
+
+#[test]
+fn utf16_text_is_not_binary() {
+    let home = TestHome::new();
+    let folder = home.root.join("scanned");
+    write_skill(&folder, "---\nname: Scanned\n---\nHelpful text.");
+    let is_binary = |contents: &[u8]| {
+        fs::write(folder.join("notes.txt"), contents).unwrap();
+        let findings = inspect_skill_path(&folder).unwrap().findings;
+        findings
+            .iter()
+            .any(|finding| finding.category == "Binary content")
+    };
+    let utf16 = "\u{feff}hello"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert!(!is_binary(&utf16));
+    assert!(is_binary(b"a\0b"));
+    assert!(is_binary(b"\xff\xfe\0\0\0\0"));
+}
+
+#[test]
+fn restored_skills_are_inspected_and_links_are_refused() {
+    let home = TestHome::new();
+    home.add_skill("a", "text");
+    let backup = PathBuf::from(create_storage_backup().unwrap());
+    fs::remove_dir_all(home.skills().join("a")).unwrap();
+    restore_storage_backup(text(&backup)).unwrap();
+    assert_eq!(get_security_reports().unwrap().len(), 1);
+
+    let outside = home.root.join("outside");
+    write_skill(&outside.join("b"), "private");
+    let link = backup.join("linked");
+    for target in [outside.join("b"), outside.clone()] {
+        create_folder_link(&target, &link).unwrap();
+        assert!(restore_storage_backup(text(&backup)).is_err());
+        assert!(!home.skills().join("linked").exists());
+        remove_directory_link(&link).unwrap();
+    }
+}
+
+#[test]
+fn only_editor_windows_count_as_the_active_agent() {
+    let id = |title: &str| agent_in_title(title).map(|(id, _)| id);
+    assert_eq!(id("main.rs - app - Cursor"), Some("cursor"));
+    assert_eq!(id("app - Windsurf - main.rs"), Some("windsurf"));
+    assert_eq!(id("CSS cursor property - Google Chrome"), None);
+}
+
+#[test]
 fn only_the_newest_configuration_backups_are_kept() {
     let home = TestHome::new();
     let folder = home.root.join("home");
@@ -1247,7 +1425,18 @@ fn credential_variables_must_be_valid_names() {
     for name in ["API_TOKEN", "_x1"] {
         assert!(is_environment_variable_name(name));
     }
-    for name in ["", "1TOKEN", "API TOKEN", "A=B"] {
+    for name in [
+        "",
+        "1TOKEN",
+        "API TOKEN",
+        "A=B",
+        "PATH",
+        "path",
+        "NODE_OPTIONS",
+        "LD_PRELOAD",
+        "COMSPEC",
+        "PYTHONSTARTUP",
+    ] {
         assert!(!is_environment_variable_name(name));
     }
     assert_eq!(run_credential_launcher(&[]), None);

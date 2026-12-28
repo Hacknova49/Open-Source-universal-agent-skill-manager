@@ -13,6 +13,7 @@ import { SecurityReportDialog } from "./components/dialogs/SecurityReportDialog"
 import { SkillDocumentDialog } from "./components/dialogs/SkillDocumentDialog";
 import { StagedSkillsDialog } from "./components/dialogs/StagedSkillsDialog";
 import { SyncDialog } from "./components/dialogs/SyncDialog";
+import { TagsDialog } from "./components/dialogs/TagsDialog";
 import { UpdatesDialog } from "./components/dialogs/UpdatesDialog";
 import { Menu } from "./components/ui/Menu";
 import { WindowFrame } from "./components/ui/WindowFrame";
@@ -190,6 +191,7 @@ function App() {
       <SecurityReportDialog app={app} state={state} />
       <MetadataDialog app={app} state={state} />
       <SyncDialog app={app} state={state} />
+      <TagsDialog app={app} state={state} />
       <GlobalSwitchDialog app={app} state={state} />
       <PresetDialog app={app} state={state} />
       <UpdatesDialog app={app} state={state} />
