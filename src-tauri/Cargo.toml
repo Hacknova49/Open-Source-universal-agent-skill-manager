@@ -3,6 +3,7 @@ name = "uasm"
 version = "0.3.0"
 description = "Universal Agent Skill Manager"
 authors = ["UASM"]
+license = "MIT"
 edition = "2024"
 default-run = "uasm"
 

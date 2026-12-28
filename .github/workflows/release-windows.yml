@@ -13,6 +13,8 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      TARGET_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
@@ -23,26 +25,32 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify signing secrets
+      - name: Check that the tag matches the app version
         shell: pwsh
-        env:
-          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: |
-          if (-not $env:WINDOWS_PFX_BASE64 -or -not $env:WINDOWS_PFX_PASSWORD) {
-            throw "WINDOWS_PFX_BASE64 and WINDOWS_PFX_PASSWORD are required for Windows releases."
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:TARGET_TAG -ne "v$version") {
+            throw "The tag is $env:TARGET_TAG, but the app version is $version."
           }
 
+      # Without a certificate the installer is built unsigned, and the release notes say so.
       - name: Restore signing certificate
         shell: pwsh
         env:
-          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
         run: |
+          if (-not $env:PFX_BASE64 -and -not $env:PFX_PASSWORD) {
+            Write-Host "::warning::No signing certificate is configured; the installer will be unsigned."
+            exit 0
+          }
+          if (-not $env:PFX_BASE64 -or -not $env:PFX_PASSWORD) {
+            throw "Set both WINDOWS_PFX_BASE64 and WINDOWS_PFX_PASSWORD, or neither."
+          }
           $pfxPath = Join-Path $env:RUNNER_TEMP "uasm-code-signing.pfx"
-          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_BASE64))
           "WINDOWS_PFX_PATH=$pfxPath" >> $env:GITHUB_ENV
-          "WINDOWS_PFX_PASSWORD=$env:WINDOWS_PFX_PASSWORD" >> $env:GITHUB_ENV
+          "WINDOWS_PFX_PASSWORD=$env:PFX_PASSWORD" >> $env:GITHUB_ENV
           "REQUIRE_WINDOWS_SIGNATURE=1" >> $env:GITHUB_ENV
 
       - name: Install frontend dependencies
@@ -51,10 +59,10 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build and sign Windows installer
+      - name: Build Windows installer
         run: npm run tauri -- build --bundles nsis
 
-      - name: Verify signed artifacts
+      - name: Verify installer
         shell: pwsh
         run: |
           $bundleDir = "src-tauri\target\release\bundle\nsis"
@@ -64,7 +72,7 @@ jobs:
           }
 
           $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
-          if ($signature.Status -ne "Valid") {
+          if ($env:REQUIRE_WINDOWS_SIGNATURE -eq "1" -and $signature.Status -ne "Valid") {
             throw "The installer signature is not valid: $($signature.StatusMessage)"
           }
 
@@ -85,21 +93,31 @@ jobs:
         with:
           subject-path: ${{ env.INSTALLER_PATH }}
 
-      - name: Create GitHub release
+      # A draft is visible only to maintainers until one of them publishes it.
+      - name: Create draft GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = @"
-Windows x64 installer for ${{ github.ref_name }}.
-
-SHA-256: $env:INSTALLER_SHA256
-
-This release is Authenticode-signed and timestamped.
-"@
-          gh release create "${{ github.ref_name }}" `
-            --repo "${{ github.repository }}" `
-            --title "Universal Agent Skill Manager ${{ github.ref_name }}" `
-            --notes $notes `
-            "$env:INSTALLER_PATH#$([IO.Path]::GetFileName($env:INSTALLER_PATH))" `
-            "$env:CHECKSUM_PATH#$([IO.Path]::GetFileName($env:CHECKSUM_PATH))"
+          $signing = if ($env:REQUIRE_WINDOWS_SIGNATURE -eq "1") {
+            "This installer is Authenticode-signed and timestamped."
+          } else {
+            "This installer is not code-signed, so Windows SmartScreen may show a warning. Compare its SHA-256 checksum before you run it."
+          }
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          @(
+            "Windows x64 installer for $env:TARGET_TAG."
+            ""
+            "SHA-256: ``$env:INSTALLER_SHA256``"
+            ""
+            $signing
+          ) | Set-Content -Encoding utf8 $notesPath
+          gh release create "$env:TARGET_TAG" `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --draft `
+            --verify-tag `
+            --title "Universal Agent Skill Manager $env:TARGET_TAG" `
+            --notes-file $notesPath `
+            --generate-notes `
+            "$env:INSTALLER_PATH" `
+            "$env:CHECKSUM_PATH"

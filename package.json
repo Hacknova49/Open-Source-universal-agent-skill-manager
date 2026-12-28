@@ -1,6 +1,7 @@
 {
   "name": "universal-agent-skill-manager",
   "private": true,
+  "license": "MIT",
   "version": "0.3.0",
   "type": "module",
   "scripts": {

@@ -1,0 +1,48 @@
+name: Coding agent support
+description: Ask for a new coding agent, or report that a supported one is detected or connected wrongly.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If an agent is missing, you can already register it by choosing its skill folder in **Coding Agents**.
+        If UASM only detects it wrongly, **Mark as installed** or **Not installed? Hide** corrects it on your computer.
+  - type: input
+    id: agent
+    attributes:
+      label: Agent name and version
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this about?
+      options:
+        - Add a new agent
+        - An installed agent is not found
+        - An agent is shown but not installed
+        - The skill folder is wrong or has changed
+        - The agent does not find skills when connected
+    validations:
+      required: true
+  - type: input
+    id: folder
+    attributes:
+      label: Skill folder
+      description: Where the agent looks for skills.
+      placeholder: ~/.example/skills
+  - type: input
+    id: docs
+    attributes:
+      label: Link to the agent's documentation about skills
+  - type: textarea
+    id: detection
+    attributes:
+      label: How is it installed?
+      description: The command name, the application's folder, or the editor extension ID. UASM uses this to detect the agent.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else

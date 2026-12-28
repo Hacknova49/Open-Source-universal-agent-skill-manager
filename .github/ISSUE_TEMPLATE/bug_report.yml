@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in UASM does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. For a security vulnerability, use the [private form](https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/security/advisories/new) instead.
+        Remove tokens, passwords and private paths from everything you paste here.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Also say what you expected. Include the exact text of any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Skill Explorer
+        2. Choose ...
+        3. See ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Skill library, import or editing
+        - Marketplace, sources or updates
+        - Coding agents, global directory or synchronization
+        - Presets or capabilities
+        - Projects
+        - Git backup
+        - MCP servers or credentials
+        - Security inspection
+        - Skill health
+        - Launcher or shortcuts
+        - Command-line tool (uasm-cli)
+        - Installation or startup
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: UASM version
+      description: The version of the installer you used, or the output of `uasm-cli --version`. For a source build, add the commit.
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run `winver` to see it.
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: agents
+    attributes:
+      label: Coding agents involved
+      description: Names and versions, and whether they are connected to the global directory.
+      placeholder: Claude Code 2.x, connected
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, a link to the skill, or where the library is stored (for example a second drive or OneDrive).
