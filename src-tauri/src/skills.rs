@@ -22,6 +22,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
     let mut author = None;
     let mut compatibility = Vec::new();
     let mut dependencies = Vec::new();
+    let mut declared_tags = Vec::new();
 
     for field in frontmatter_fields(&frontmatter) {
         match field.key {
@@ -36,6 +37,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
             "author" => author = field.text(),
             "compatibility" | "agents" => compatibility.extend(field.list()),
             "dependencies" => dependencies.extend(field.list()),
+            "tags" | "keywords" => declared_tags.extend(field.list()),
             // The skill format allows extra details in a nested `metadata` map.
             "metadata" => {
                 for nested in frontmatter_fields(&dedent(&field.continuation)) {
@@ -45,6 +47,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
                         "author" => author = author.or(nested.text()),
                         "compatibility" | "agents" => compatibility.extend(nested.list()),
                         "dependencies" => dependencies.extend(nested.list()),
+                        "tags" | "keywords" => declared_tags.extend(nested.list()),
                         _ => {}
                     }
                 }
@@ -63,6 +66,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
     }
 
     let id = format!("{:x}", simple_hash(&dir.to_string_lossy()));
+    let tags = tagging::suggest_tags(&name, &description, &category, &declared_tags);
     Some(Skill {
         id,
         name,
@@ -74,7 +78,7 @@ pub(crate) fn read_skill_metadata(dir: &Path) -> Option<Skill> {
         author,
         compatibility,
         dependencies,
-        tags: Vec::new(),
+        tags,
     })
 }
 
@@ -336,7 +340,11 @@ pub(crate) fn scan_directory(root: &Path) -> Vec<Skill> {
 
 pub(crate) fn scan_central_skills(root: &Path) -> Result<Vec<Skill>, String> {
     let mut skills = scan_directory(root);
-    let conn = db()?;
+    let mut conn = db()?;
+    // Tags are a convenience, so a problem with them must not hide the library.
+    if let Err(error) = tagging::tag_new_skills(&mut conn, &skills) {
+        eprintln!("Could not tag new skills: {error}");
+    }
     let mut statement = conn
         .prepare("SELECT skill_id, category FROM skill_category_overrides")
         .map_err(|error| error.to_string())?;
@@ -351,9 +359,9 @@ pub(crate) fn scan_central_skills(root: &Path) -> Result<Vec<Skill>, String> {
     let origins = skill_origins(&conn)?;
     let mut tags = skill_tags(&conn)?;
     for skill in &mut skills {
-        if let Some(tags) = tags.remove(&folder_key(Path::new(&skill.path))) {
-            skill.tags = tags;
-        }
+        skill.tags = tags
+            .remove(&folder_key(Path::new(&skill.path)))
+            .unwrap_or_default();
         if let Some((origin, _)) = origins.get(&skill.id) {
             skill.source = format!("github.com/{}/{}", origin.owner, origin.repository);
         }

@@ -9,6 +9,7 @@ import { exportFileName, formatBytes } from "../utils/format";
 import { useLibraryTools } from "./useLibraryTools";
 import { useMcp } from "./useMcp";
 import { usePrompt } from "./usePrompt";
+import { useSecurity } from "./useSecurity";
 import { useShortcuts } from "./useShortcuts";
 
 /** The state of the whole window and everything the user can do in it. */
@@ -17,7 +18,8 @@ export function useUasm() {
   const [view, setView] = useState<View>("dashboard");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All");
-  const [skillSort, setSkillSort] = useState<"name" | "category" | "version">("name");
+  const [skillSort, setSkillSort] = useState<"name" | "category" | "tag" | "version">("name");
+  const [skillGrouping, setSkillGrouping] = useState<"none" | "tag" | "group">("none");
   const [skillLayout, setSkillLayout] = useState<"grid" | "list">("grid");
   const [busy, setBusy] = useState("");
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
@@ -36,8 +38,6 @@ export function useUasm() {
   const [sourceCategory, setSourceCategory] = useState("Community");
   const [githubTokenDraft, setGithubTokenDraft] = useState("");
   const [githubAuthStatus, setGithubAuthStatus] = useState<GitHubAuthStatus>({ tokenStored: false });
-  const [securityReports, setSecurityReports] = useState<SecurityReport[]>([]);
-  const [activeSecurityReport, setActiveSecurityReport] = useState<SecurityReport | null>(null);
   const [metadataSkill, setMetadataSkill] = useState<Skill | null>(null);
   const [stagedSkills, setStagedSkills] = useState<StagedSkill[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityEntry[]>([]);
@@ -59,9 +59,14 @@ export function useUasm() {
   const connectedAgents = detectedAgents.filter((agent) => agent.connected);
   const unconnectedAgents = detectedAgents.filter((agent) => !agent.connected);
 
+  /** Skills that at least one agent has. */
+  const activeSkillIds = useMemo(() => new Set(capabilities.filter((entry) => entry.status === "enabled" || entry.status === "installed").map((entry) => entry.skillId)), [capabilities]);
+
   const { ask, prompt } = usePrompt();
   const mcp = useMcp(agents, setError);
-  const shortcuts = useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage });
+  const shortcuts = useShortcuts({ setView, state, activeAgent, setBusy, setError, setStatusMessage });
+  const security = useSecurity({ state, view, connectedAgents, capabilities, setBusy, setError, setStatusMessage, setCapabilities });
+  const { setSecurityReports } = security;
   const libraryTools = useLibraryTools({
     state, view, setBusy, setError, setStatusMessage, setCapabilities, setSecurityReports, setStagedSkills,
     setSkills: (skills) => setState((current) => current ? { ...current, skills } : current),
@@ -155,20 +160,6 @@ export function useUasm() {
     }
   }
 
-  async function inspectSkill(skill: Skill) {
-    setBusy(`Inspecting ${skill.name}...`);
-    setError("");
-    try {
-      const report = await invoke<SecurityReport>("inspect_skill", { skillId: skill.id });
-      setSecurityReports((current) => [...current.filter((item) => item.skillId !== report.skillId), report]);
-      setActiveSecurityReport(report);
-    } catch (reason) {
-      setError(String(reason));
-    } finally {
-      setBusy("");
-    }
-  }
-
   async function previewSource(source: SkillSource) {
     if (!source.url.includes("github.com")) {
       try {
@@ -203,12 +194,13 @@ export function useUasm() {
     }
   }
 
-  async function installStagedSkill(item: StagedSkill) {
+  /** `group` is the skill group to install into, or empty. */
+  async function installStagedSkill(item: StagedSkill, group = "") {
     if (!await confirm(`Install "${item.skill.name}" from the inspected repository? Review the findings before continuing.`)) return;
     setBusy(`Installing ${item.skill.name}...`);
     setError("");
     try {
-      const skills = await invoke<Skill[]>("install_staged_skill", { stagedPath: item.skill.path });
+      const skills = await invoke<Skill[]>("install_staged_skill", { stagedPath: item.skill.path, group: group.trim() || undefined });
       setState((current) => current ? { ...current, skills } : current);
       setStagedSkills((current) => current.filter((entry) => entry.skill.path !== item.skill.path));
       setSecurityReports(await invoke<SecurityReport[]>("get_security_reports"));
@@ -216,7 +208,7 @@ export function useUasm() {
       setView("skills");
       // A skill in the library reaches an agent only after it is synchronized.
       const added = skills.find((skill) => !state?.skills.some((known) => known.id === skill.id));
-      if (!added) setStatusMessage(`"${item.skill.name}" was already in the library. Updates are now checked at its source.`);
+      if (!added) setStatusMessage(`"${item.skill.name}" was already in the library. Updates are now checked at its source.${group.trim() ? ` It is in the group "${group.trim()}".` : ""}`);
       else if (detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync([added]);
       else if (connectedAgents.length > 0) setStatusMessage(`"${added.name}" is now available to ${connectedAgents.map((agent) => agent.name).join(", ")}.`);
     } catch (reason) {
@@ -227,14 +219,14 @@ export function useUasm() {
   }
 
   /** Installs every given skill after one confirmation. Skills that fail stay in the review. */
-  async function installStagedSkills(items: StagedSkill[]) {
+  async function installStagedSkills(items: StagedSkill[], group = "") {
     const risky = items.filter((item) => item.securityReport.riskLevel === "high").length;
     const warning = risky > 0 ? ` ${risky} of them ${risky === 1 ? "has" : "have"} high-risk findings.` : "";
     if (!await confirm(`Install ${items.length} ${items.length === 1 ? "skill" : "skills"}?${warning} Review the findings before continuing.`, { kind: risky > 0 ? "warning" : "info" })) return;
     setBusy(`Installing ${items.length} ${items.length === 1 ? "skill" : "skills"}...`);
     setError("");
     try {
-      const result = await invoke<BatchInstall>("install_staged_skills", { stagedPaths: items.map((item) => item.skill.path) });
+      const result = await invoke<BatchInstall>("install_staged_skills", { stagedPaths: items.map((item) => item.skill.path), group: group.trim() || undefined });
       setState((current) => current ? { ...current, skills: result.skills } : current);
       const failed = new Set(result.failed.map((item) => item.path));
       const done = new Set(items.map((item) => item.skill.path).filter((path) => !failed.has(path)));
@@ -243,7 +235,7 @@ export function useUasm() {
       setCapabilities(await invoke<CapabilityEntry[]>("get_capability_matrix"));
       setView("skills");
       const added = result.skills.filter((skill) => result.installed.includes(skill.id));
-      setStatusMessage(`Installed ${added.length} ${added.length === 1 ? "skill" : "skills"}.${result.unchanged > 0 ? ` ${result.unchanged} already in the library.` : ""}`);
+      setStatusMessage(`Installed ${added.length} ${added.length === 1 ? "skill" : "skills"}.${result.unchanged > 0 ? ` ${result.unchanged} already in the library.` : ""}${group.trim() && added.length + result.unchanged > 0 ? ` Added to the group "${group.trim()}".` : ""}`);
       if (result.failed.length > 0) setError(`Not installed:\n${result.failed.map((item) => `${item.name}: ${item.error}`).join("\n")}`);
       else if (added.length > 0 && detectedAgents.some((agent) => !agent.usesGlobalDirectory)) openSync(added);
     } catch (reason) {
@@ -270,6 +262,7 @@ export function useUasm() {
     let unlistenStorage: (() => void) | undefined;
     let unlistenAgents: (() => void) | undefined;
     let unlistenProgress: (() => void) | undefined;
+    let unlistenProblem: (() => void) | undefined;
     let refreshTimer: number | undefined;
     listen<DownloadProgress>("uasm://download-progress", (event) => setProgress(event.payload))
       .then((stop) => { unlistenProgress = stop; }).catch((reason) => setError(String(reason)));
@@ -290,6 +283,8 @@ export function useUasm() {
       setLauncherQuery("");
       setLauncherOpen(true);
     }).then((stop) => { unlisten = stop; }).catch((reason) => setError(String(reason)));
+    listen<string>("uasm://shortcut-problem", (event) => setError(event.payload))
+      .then((stop) => { unlistenProblem = stop; }).catch((reason) => setError(String(reason)));
     listen("uasm://storage-changed", () => {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
       refreshTimer = window.setTimeout(() => {
@@ -301,6 +296,7 @@ export function useUasm() {
       unlistenStorage?.();
       unlistenAgents?.();
       unlistenProgress?.();
+      unlistenProblem?.();
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     };
   }, []);
@@ -775,8 +771,10 @@ export function useUasm() {
     );
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     return skills.sort((left, right) => {
-      const leftValue = skillSort === "category" ? left.category : skillSort === "version" ? left.version ?? "" : left.name;
-      const rightValue = skillSort === "category" ? right.category : skillSort === "version" ? right.version ?? "" : right.name;
+      // Skills without a tag come last.
+      if (skillSort === "tag" && (left.tags.length === 0) !== (right.tags.length === 0)) return left.tags.length === 0 ? 1 : -1;
+      const leftValue = skillSort === "category" ? left.category : skillSort === "tag" ? left.tags.join(" ") : skillSort === "version" ? left.version ?? "" : left.name;
+      const rightValue = skillSort === "category" ? right.category : skillSort === "tag" ? right.tags.join(" ") : skillSort === "version" ? right.version ?? "" : right.name;
       return collator.compare(leftValue, rightValue) || collator.compare(left.name, right.name);
     });
   }, [state?.skills, search, activeCategory, skillSort]);
@@ -793,6 +791,8 @@ export function useUasm() {
     ...mcp,
     ...shortcuts,
     ...libraryTools,
+    ...security,
+    activeSkillIds,
     prompt,
     statusMessage,
     state,
@@ -804,6 +804,8 @@ export function useUasm() {
     setCategory,
     skillSort,
     setSkillSort,
+    skillGrouping,
+    setSkillGrouping,
     skillLayout,
     setSkillLayout,
     busy,
@@ -834,9 +836,6 @@ export function useUasm() {
     githubTokenDraft,
     setGithubTokenDraft,
     githubAuthStatus,
-    securityReports,
-    activeSecurityReport,
-    setActiveSecurityReport,
     metadataSkill,
     setMetadataSkill,
     progress,
@@ -868,7 +867,6 @@ export function useUasm() {
     restoreBackup,
     addSource,
     removeSource,
-    inspectSkill,
     previewSource,
     previewCustomRepository,
     installStagedSkill,

@@ -358,23 +358,43 @@ pub(crate) fn db() -> Result<Connection, String> {
          );",
     )
     .map_err(|e| e.to_string())?;
-    for tables in [activity::TABLES, projects::TABLES, git_backup::TABLES] {
+    for tables in [
+        activity::TABLES,
+        tagging::TABLES,
+        presets::GROUP_TABLES,
+        projects::TABLES,
+        git_backup::TABLES,
+    ] {
         conn.execute_batch(tables).map_err(|e| e.to_string())?;
     }
-    // Databases from before this column existed.
-    let has_shared: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('global_entries') WHERE name='shared')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if !has_shared {
-        conn.execute(
-            "ALTER TABLE global_entries ADD COLUMN shared INTEGER NOT NULL DEFAULT 1",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
+    // Databases from before these columns existed.
+    for (table, column, definition) in [
+        ("global_entries", "shared", "INTEGER NOT NULL DEFAULT 1"),
+        (
+            "security_reports",
+            "content_hash",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+        (
+            "security_reports",
+            "reviewed_hash",
+            "TEXT NOT NULL DEFAULT ''",
+        ),
+    ] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, column],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(conn)
 }

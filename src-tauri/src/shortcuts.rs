@@ -36,10 +36,11 @@ pub(crate) fn handle_shortcut<R: tauri::Runtime>(
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        if let (Ok(active), Ok(mut last)) = (detect_active_agent(), LAST_ACTIVE.lock()) {
-            *last = Some(active);
+        let window = typing::focused_window();
+        if let Ok(mut last) = LAST_ACTIVE.lock() {
+            *last = Some(active_agent_in(&window));
         }
-        open_launcher(&app, &shortcut);
+        run_shortcut(&app, &shortcut, &window);
     });
 }
 
@@ -59,6 +60,20 @@ pub(crate) fn validate_accelerator(accelerator: &str) -> Result<(), String> {
             .mods
             .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
     {
+        let everyday = [
+            Code::KeyA,
+            Code::KeyC,
+            Code::KeyS,
+            Code::KeyV,
+            Code::KeyX,
+            Code::KeyY,
+            Code::KeyZ,
+        ];
+        if shortcut.mods == Modifiers::CONTROL && everyday.contains(&shortcut.key) {
+            return Err(
+                "Every app needs this shortcut for itself, for example to copy. Add Alt or Shift, for example Ctrl+Alt+C".into(),
+            );
+        }
         Ok(())
     } else {
         Err("Include Ctrl, Alt, or the Windows key in the shortcut, for example Ctrl+Alt+K".into())
@@ -93,7 +108,12 @@ pub(crate) fn skill_for_shortcut(
         .map(|(skill_id, _)| skill_id))
 }
 
-pub(crate) fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, triggered: &Shortcut) {
+/// Opens the launcher, or types the command of the shortcut's skill or group into `window`.
+fn run_shortcut<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    triggered: &Shortcut,
+    window: &typing::FocusedWindow,
+) {
     let is_launcher = configured_launcher_accelerator()
         .is_ok_and(|launcher| is_same_shortcut(&launcher, triggered));
     let skill_id = if is_launcher {
@@ -108,12 +128,83 @@ pub(crate) fn open_launcher<R: tauri::Runtime>(app: &tauri::AppHandle<R>, trigge
             }
         }
     };
-    let _ = app.emit("uasm://launcher-open", skill_id);
+    let types = db().and_then(|conn| types_commands(&conn)).unwrap_or(false);
+    let is_group = skill_id.starts_with(typing::GROUP_TARGET);
+    if !skill_id.is_empty() && !window.own && types {
+        let typed =
+            typing::text_for(&skill_id, window).and_then(|text| typing::type_into(window, &text));
+        match typed {
+            Ok(()) => return,
+            Err(problem) => {
+                let _ = app.emit("uasm://shortcut-problem", problem);
+            }
+        }
+    } else if is_group {
+        let problem = if window.own {
+            "Click into the chat of an agent first, then press the shortcut of the group."
+        } else {
+            "Shortcuts of groups only work while typing into the active app is on."
+        };
+        let _ = app.emit("uasm://shortcut-problem", problem);
+    }
+    if !is_group {
+        let _ = app.emit("uasm://launcher-open", skill_id);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// The agent for windows that UASM does not recognize: the user's choice, or an installed one.
+pub(crate) fn default_agent_id(conn: &Connection, agents: &[Agent]) -> Result<String, String> {
+    let configured: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='default_agent_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(configured
+        .filter(|id| agents.iter().any(|agent| &agent.id == id && agent.detected))
+        .or_else(|| {
+            agents
+                .iter()
+                .find(|agent| agent.detected)
+                .or_else(|| agents.first())
+                .map(|agent| agent.id.clone())
+        })
+        .unwrap_or_default())
+}
+
+/// On unless the user turned it off.
+fn types_commands(conn: &Connection) -> Result<bool, String> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='shortcut_typing'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(typing::SUPPORTED && value.as_deref() != Some("off"))
+}
+
+#[tauri::command]
+pub(crate) fn set_shortcut_typing<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    enabled: bool,
+) -> Result<ShortcutSettings, String> {
+    db()?
+        .execute(
+            "INSERT INTO settings(key, value) VALUES ('shortcut_typing', ?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [if enabled { "on" } else { "off" }],
+        )
+        .map_err(|error| error.to_string())?;
+    shortcut_settings(&app)
 }
 
 #[tauri::command]
@@ -125,24 +216,7 @@ pub(crate) fn shortcut_settings<R: tauri::Runtime>(
     let manager = app.global_shortcut();
     let launcher_registered = manager.is_registered(launcher_accelerator.as_str());
     let agents = detect_agents()?;
-    let configured_default: Option<String> = conn
-        .query_row(
-            "SELECT value FROM settings WHERE key='default_agent_id'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let default_agent_id = configured_default
-        .filter(|id| agents.iter().any(|agent| &agent.id == id && agent.detected))
-        .or_else(|| {
-            agents
-                .iter()
-                .find(|agent| agent.detected)
-                .or_else(|| agents.first())
-                .map(|agent| agent.id.clone())
-        })
-        .unwrap_or_default();
+    let default_agent_id = default_agent_id(&conn, &agents)?;
     let mut statement = conn
         .prepare("SELECT skill_id, accelerator FROM shortcut_bindings ORDER BY skill_id")
         .map_err(|error| error.to_string())?;
@@ -177,6 +251,8 @@ pub(crate) fn shortcut_settings<R: tauri::Runtime>(
         launcher_registered,
         default_agent_id,
         skill_shortcuts,
+        types_commands: types_commands(&conn)?,
+        typing_supported: typing::SUPPORTED,
         skill_agent_targets,
     })
 }
@@ -265,7 +341,7 @@ pub(crate) fn set_launcher_shortcut<R: tauri::Runtime>(
         .optional()
         .map_err(|error| error.to_string())?;
     if conflict.is_some() {
-        return Err("That shortcut is already assigned to a skill".to_string());
+        return Err("That shortcut is already assigned to a skill or group".to_string());
     }
 
     let manager = app.global_shortcut();
@@ -304,13 +380,17 @@ pub(crate) fn set_skill_shortcut<R: tauri::Runtime>(
         return Err("Enter a keyboard shortcut".to_string());
     }
     validate_accelerator(&accelerator)?;
-    let skills = if let Some(path) = storage_path()? {
-        scan_central_skills(&skills_root(&path))?
-    } else {
-        Vec::new()
+    let known = match (skill_id.strip_prefix(typing::GROUP_TARGET), storage_path()?) {
+        (Some(id), Some(_)) => presets::get_groups()?
+            .iter()
+            .any(|group| group.id.to_string() == id),
+        (None, Some(path)) => scan_central_skills(&skills_root(&path))?
+            .iter()
+            .any(|skill| skill.id == skill_id),
+        (_, None) => false,
     };
-    if !skills.iter().any(|skill| skill.id == skill_id) {
-        return Err("The selected skill is not in central storage".to_string());
+    if !known {
+        return Err("The selected skill or group is not in central storage".to_string());
     }
     let normalized = normalize_accelerator(&accelerator);
     if normalized == normalize_accelerator(&configured_launcher_accelerator()?) {
@@ -323,7 +403,7 @@ pub(crate) fn set_skill_shortcut<R: tauri::Runtime>(
         |row| row.get::<_, String>(0),
     ).optional().map_err(|error| error.to_string())?;
     if conflict.is_some() {
-        return Err("That shortcut is already assigned to another skill".to_string());
+        return Err("That shortcut is already assigned to another skill or group".to_string());
     }
     let previous = conn
         .query_row(

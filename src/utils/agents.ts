@@ -26,3 +26,9 @@ export function undetectedReason(agent: Agent) {
 export function isLeftoverConfig(config: McpConfiguration, agents: Agent[]) {
   return !config.custom && agents.some((agent) => !agent.custom && !agent.detected && config.label.startsWith(agent.name));
 }
+
+/** How much of a set of skills is active: all of it, a part, or nothing. */
+export function shareActive(skillIds: string[], active: Set<string>): "on" | "some" | "off" {
+  const count = skillIds.filter((id) => active.has(id)).length;
+  return count === 0 ? "off" : count === skillIds.length ? "on" : "some";
+}

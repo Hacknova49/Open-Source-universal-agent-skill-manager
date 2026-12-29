@@ -37,9 +37,9 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/skills.png" alt="The Skill Explorer with eight skills as cards">
+      <img src="docs/images/skills.png" alt="The Skill Explorer with skills as cards, each with a status dot, coloured tags and the logos of its agents">
       <h3><a href="#importing-skills">One library</a></h3>
-      <p>Search, tag, edit and export every skill in one place, then invoke it from any agent.</p>
+      <p>Search, edit and export every skill in one place. Tags are added for you, and a green dot shows which skills are active.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/capabilities.png" alt="A table of skills and agents with a switch in each cell">
@@ -49,14 +49,26 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/images/groups.png" alt="Three skill groups with a status dot and a switch for each agent">
+      <h3><a href="#skill-groups">Skill groups</a></h3>
+      <p>Keep skills that belong together in a group, while you install them or by tag, and turn them all on or off at once.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/shortcuts.png" alt="The Shortcuts page with a group and two skills that have their own keys">
+      <h3><a href="#invocation-and-shortcuts">Shortcuts in any chat</a></h3>
+      <p>Press a key in your agent's chat, and UASM types <code>/skill-name</code>, or the commands of a whole group.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="docs/images/marketplace.png" alt="Search results from the marketplace and the list of sources">
       <h3><a href="#marketplace">Marketplace and GitHub</a></h3>
       <p>Find skills on skills.sh or preview any GitHub repository, then keep them up to date.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/security.png" alt="A security report with two findings in a high-risk skill">
+      <img src="docs/images/security.png" alt="The Security Center with four counts and three skills that need attention">
       <h3><a href="#skill-sources-and-security-inspection">Inspected before you install</a></h3>
-      <p>Static checks flag risky commands, hidden code and known vulnerabilities. Skill files are never run.</p>
+      <p>Static checks flag risky commands, hidden code and known vulnerabilities, and the Security Center shows what needs you first. Skill files are never run.</p>
     </td>
   </tr>
   <tr>
@@ -68,7 +80,7 @@
     <td width="50%" valign="top">
       <img src="docs/images/presets.png" alt="Two presets with a switch for each agent">
       <h3><a href="#presets">Presets</a></h3>
-      <p>Group skills for a kind of work and switch the whole group on or off for an agent.</p>
+      <p>Save the set of skills for a kind of work, and let an agent use only that set with one click.</p>
     </td>
   </tr>
   <tr>
@@ -85,7 +97,7 @@
   </tr>
 </table>
 
-It also manages [MCP servers and their secrets](#mcp-configuration-and-capabilities), opens skills with [global shortcuts](#invocation-and-shortcuts), and has a [command-line tool](#command-line-tool) that agents can use themselves. The screenshots show sample data.
+It also manages [MCP servers and their secrets](#mcp-configuration-and-capabilities) and has a [command-line tool](#command-line-tool) that agents can use themselves. The screenshots show sample data.
 
 ## Supported agents
 
@@ -133,7 +145,7 @@ The installer is written to `src-tauri/target/release/bundle/nsis`. To only try 
 
 A skill folder must contain a `SKILL.md` file. UASM reads its supported metadata and inspects the skill locally before installation.
 
-The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/version sorting; and grid or list layouts. Choose **View details** in the menu (•••) of a skill to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
+The Skill Explorer supports search across names, descriptions, authors, declared compatibility, and dependencies; category and name/tag/version sorting; sections by tag or by skill group; and grid or list layouts. The dot in front of a skill is green when at least one agent has it, and gray when none does. Choose **View details** in the menu (•••) of a skill to review the skill's author, version, category, source, declared compatibility, dependencies, inspection status, and central path. Metadata not declared by a skill is shown as unspecified.
 
 GitHub repository and ZIP imports are staged for review before installation. A GitHub link to a branch or folder (`/tree/branch/folder`) previews only that part of the repository. When a preview has several skills, install them one by one, all at once, or all except those with high-risk findings. ZIP archives can be selected locally or downloaded from HTTPS URLs and are subject to compressed-size, extracted-size, per-file, and file-count limits. Remote hosts and redirect destinations are checked against private and local network addresses.
 
@@ -141,7 +153,7 @@ Private GitHub repositories can be previewed by saving a personal access token w
 
 When central skill storage is configured, UASM watches it for external file changes and refreshes the displayed library automatically.
 
-The same menu has **Edit category** to assign a custom category without changing the skill files. Select **+** next to the tags on a skill's card to add or remove your own tags. Select a tag, or search for `#tag`, to list the skills that have it. The bottom of the card shows where the skill came from, its category, and the logos of the agents that have it; the **+** there gives it to another agent. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
+The same menu has **Edit category** to assign a custom category without changing the skill files. UASM tags every skill once by itself, from the tags its author declared and from words in its name and description; this happens on your computer, also for skills that were already in the library, and tags you remove do not come back. Select **+** next to the tags on a skill's card to add or remove your own tags. Select a tag, or search for `#tag`, to list the skills that have it. The bottom of the card shows where the skill came from, its category, and the logos of the agents that have it; the **+** there gives it to another agent. Select **Export ZIP** to export one skill, or select multiple skills in the Skill Explorer and export them together. Collection archives include a metadata manifest.
 
 Press `Ctrl+K` anywhere in the window to jump to a page, a skill, or an action by typing part of its name. The dashboard lists the most recent changes UASM made; this log stays on your computer.
 
@@ -154,6 +166,12 @@ Press `Ctrl+K` anywhere in the window to jump to a page, a skill, or an action b
 UASM remembers the repository, branch, and folder of every skill installed from GitHub or the marketplace. **Check for updates** in the Skill Explorer downloads each repository once and shows, for each skill that changed, which files differ and what the inspection finds in the new version. Nothing is replaced until you choose **Update**. The replaced version is kept in `Backups`, and connected agents get the new one at once.
 
 If you edited a skill, UASM says so and asks before replacing your edits. Edited and high-risk skills are not part of the combined update. Skills that were already in the library have no known source; install the same skill again from GitHub, and if it is identical, UASM only records where it came from.
+
+## Skill groups
+
+A group holds skills that belong together, such as everything for Blender. Type a name under **Skill group** while you review skills to install: the installed skills are put into that group, which is created if it is new. You can also select skills in the Skill Explorer and choose **Add to group**, or group the Skill Explorer by tag and save a tag's skills as a group. When you create or edit a group, **Add all skills with a tag** chooses every skill that has it.
+
+In **Groups**, turn all skills of a group on or off for one connected agent, or for all of them. The dot of a group is green when all of its skills are active, half green when only some are, and gray when none is. **Set shortcut** in its menu (•••) gives the group a [keyboard shortcut](#invocation-and-shortcuts). When you edit a preset or add skills to a project, select a group to choose all of its skills at once. The preset or project gets the skills the group has at that moment; later changes to the group do not change it.
 
 ## Presets
 
@@ -193,7 +211,7 @@ UASM can back up your library to your own private Git repository and keep severa
 Synchronize by hand, or turn on automatic synchronization (every 15 minutes while UASM runs).
 
 - **Sign-in:** Git uses its own credential manager or your SSH key. UASM never asks for a password or token and refuses addresses that contain one.
-- **What is uploaded:** everything inside your skills, plus categories, tags, presets and update sources. Skills that seem to contain keys or passwords wait for your approval. This check cannot find every secret.
+- **What is uploaded:** everything inside your skills, plus categories, tags, presets, groups and update sources. Skills that seem to contain keys or passwords wait for your approval. This check cannot find every secret.
 - **Conflicts:** if a skill was changed on two computers, your version stays until you choose to keep yours, use the other one, or keep both.
 - **Safety:** skills from the backup are inspected, and new high-risk ones wait for your approval. Replaced and deleted versions are kept in the library's `Backups` folder.
 - **History:** restore one skill or the whole library from one of the last 30 backups. Restoring never deletes skills.
@@ -251,13 +269,21 @@ Every command accepts `--json`, and every command that makes a change accepts `-
 
 ## Invocation and shortcuts
 
-The global launcher opens with its configured keyboard shortcut (default: `Ctrl+Shift+Space`). Choose a default target agent and override it for individual skills; skills can also be assigned their own shortcuts. Shortcuts must include Ctrl, Alt, or the Windows key, except for function keys.
+Give a skill or a skill group a keyboard shortcut in **Shortcuts**, then use it while you write to an agent: click into the chat, press the shortcut, and UASM types the command of the skill, such as `/code-review`. The shortcut of a group types the commands of all its skills, `/skill-one /skill-two`. This works on Windows, in any app with a text field, while UASM runs; closing the window keeps it in the tray, and it can start there when you sign in.
 
-When a skill is invoked, UASM prepares a prompt that references the skill instructions and copies it to the clipboard. The user reviews and pastes the prompt into the selected coding agent; UASM does not send prompts or claim that an agent has loaded a skill.
+- **Only active skills are typed.** UASM recognizes the apps of several agents, and agents that a terminal names in its title. For any other window, such as a browser or a terminal without a telling title, it uses the agent chosen for the skill, or the default agent. If the skill is not active in that agent, UASM opens and says so.
+- **Nothing is sent.** Enter is never pressed, so you can add your request first.
+- **The command fits the agent.** Codex mentions skills as `$name`; every other agent gets `/folder-name`. Not every agent has such a command for each skill, and some only accept a command at the start of the message. Claude Code runs up to six in one message.
+- Shortcuts are one key with Ctrl, Alt, or the Windows key, or a function key. Sequences such as `Ctrl+C, C` are not possible, and keys that every app needs, such as `Ctrl+C`, are refused.
+- Windows does not let UASM type into a program that runs as administrator.
+
+The launcher opens a searchable list of your skills with its own shortcut (default: `Ctrl+Shift+Space`). It prepares a prompt that references the skill's instructions and copies it to the clipboard, for you to paste. When typing is switched off, and on other systems, the shortcut of a skill opens the launcher too. UASM never claims that an agent has loaded a skill.
 
 ## Skill sources and security inspection
 
 UASM includes a small catalog of public skill directories and supports custom sources. Static inspection flags selected patterns related to prompt injection, credentials, shell commands, destructive or hidden code, network access, scripts, and programs. A skill that contains scripts is never reported as low risk, and neither is one whose dependencies could not be checked. When dependencies are found in npm, Python requirements, or Rust manifests, in the skill folder or any of its subfolders, UASM queries the public OSV vulnerability service. Network or version metadata limitations are reported honestly. Findings can include false positives; a clean report is not a guarantee of safety. UASM does not execute skill files.
+
+The **Security Center** sorts the library by what needs you. **Need attention** lists skills with high risk, skills that were never scanned, and skills whose files may have changed since their scan, with those that an agent can use first. Each finding names its file and, where possible, its line. From there you can scan one skill or all of them, turn a skill off for every connected agent, open its folder, or mark it as reviewed. A review only holds for the files you reviewed: when they change, the skill comes back.
 
 ## MCP configuration and capabilities
 

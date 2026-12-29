@@ -47,7 +47,7 @@ pub(crate) struct Skill {
     pub(crate) author: Option<String>,
     pub(crate) compatibility: Vec<String>,
     pub(crate) dependencies: Vec<String>,
-    /// Tags the user gave the skill in UASM.
+    /// Tags in UASM. For a skill outside the library, the tags it would get.
     #[serde(default)]
     pub(crate) tags: Vec<String>,
 }
@@ -84,7 +84,11 @@ pub(crate) struct ShortcutSettings {
     pub(crate) launcher_accelerator: String,
     pub(crate) launcher_registered: bool,
     pub(crate) default_agent_id: String,
+    /// Shortcuts of skills by skill ID, and of groups by "group:" and their ID.
     pub(crate) skill_shortcuts: Vec<SkillShortcut>,
+    /// A shortcut types the command of its skill into the active app.
+    pub(crate) types_commands: bool,
+    pub(crate) typing_supported: bool,
     pub(crate) skill_agent_targets: HashMap<String, String>,
 }
 
@@ -105,6 +109,9 @@ pub(crate) struct SecurityFinding {
     pub(crate) category: String,
     pub(crate) severity: String,
     pub(crate) file: String,
+    /// Where in the file it is, counted from 1, when it is in one place.
+    #[serde(default)]
+    pub(crate) line: Option<usize>,
     pub(crate) description: String,
 }
 
@@ -116,6 +123,31 @@ pub(crate) struct SecurityReport {
     pub(crate) risk_level: String,
     pub(crate) findings: Vec<SecurityFinding>,
     pub(crate) disclaimer: String,
+    /// Recognizes the inspected files, to notice when they change. Empty when they could not
+    /// be read as a whole.
+    #[serde(default)]
+    pub(crate) content_hash: String,
+}
+
+/// Whether the inspection of a library skill still says something about its files.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SecurityStatus {
+    pub(crate) skill_id: String,
+    /// Seconds since 1970.
+    pub(crate) inspected_at: i64,
+    /// The files are not the ones that were inspected.
+    pub(crate) changed: bool,
+    /// The user read the findings for exactly these files.
+    pub(crate) reviewed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InspectionResult {
+    pub(crate) reports: Vec<SecurityReport>,
+    /// Skills that could not be inspected, with the reason.
+    pub(crate) failed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

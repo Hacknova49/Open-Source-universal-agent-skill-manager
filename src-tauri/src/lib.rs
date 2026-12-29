@@ -22,8 +22,10 @@ mod skills;
 mod sources;
 mod startup;
 mod storage;
+mod tagging;
 #[cfg(test)]
 mod tests;
+mod typing;
 mod updates;
 
 use activity::{record_activity, skill_tags};
@@ -63,7 +65,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use updates::{note_staged_origin, save_origin, skill_origins, staged_origin};
 use zip::ZipArchive;
 
@@ -181,6 +183,7 @@ pub fn run() {
             shortcuts::set_launcher_shortcut,
             shortcuts::set_skill_shortcut,
             shortcuts::remove_skill_shortcut,
+            shortcuts::set_shortcut_typing,
             launcher::get_invocation_prompt,
             launcher::get_active_agent,
             sources::get_skill_sources,
@@ -194,6 +197,9 @@ pub fn run() {
             archive::install_staged_skills,
             security::inspect_skill,
             security::get_security_reports,
+            security::get_security_status,
+            security::inspect_all_skills,
+            security::set_security_review,
             library::set_skill_category,
             mcp::get_mcp_configurations,
             mcp::register_mcp_configuration,
@@ -217,6 +223,10 @@ pub fn run() {
             presets::save_preset,
             presets::delete_preset,
             presets::apply_preset,
+            presets::get_groups,
+            presets::save_group,
+            presets::delete_group,
+            presets::apply_group,
             updates::check_skill_updates,
             updates::apply_skill_update,
             updates::read_skill_document,

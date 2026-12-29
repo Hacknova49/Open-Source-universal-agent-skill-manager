@@ -31,10 +31,16 @@ export function Monogram({ name }: { name: string }) {
   return <Tile colour={colourOf(name)}>{name.charAt(0).toUpperCase()}</Tile>;
 }
 
-/** The coloured dot in front of a skill's name. */
-export function SkillDot({ name }: { name: string }) {
-  const [from, to] = COLOURS[colourOf(name)];
-  return <span className="skill-dot" style={{ "--from": from, "--to": to } as CSSProperties} aria-hidden="true" />;
+const DOT_LABELS = { on: "Active", some: "Partly active", off: "Not active" };
+
+/** Green when an agent can use the skill, half green for a group that is partly on, else gray. */
+export function StateDot({ state }: { state: keyof typeof DOT_LABELS }) {
+  return <span className={`skill-dot ${state}`} role="img" aria-label={DOT_LABELS[state]} title={DOT_LABELS[state]} />;
+}
+
+/** The dot in front of a skill's name. */
+export function SkillDot({ active }: { active: boolean }) {
+  return <StateDot state={active ? "on" : "off"} />;
 }
 
 /** Without gray, which looks like a tag that is off. */

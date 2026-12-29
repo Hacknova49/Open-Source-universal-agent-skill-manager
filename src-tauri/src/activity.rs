@@ -125,6 +125,8 @@ pub(crate) fn set_skill_tags(skill_id: String, tags: Vec<String>) -> Result<Vec<
             )
             .map_err(|error| error.to_string())?;
     }
+    // Also when every tag was removed: they must not come back by themselves.
+    tagging::mark_tagged(&transaction, &folder)?;
     transaction.commit().map_err(|error| error.to_string())?;
     scan_central_skills(&root)
 }

@@ -4,6 +4,7 @@ import type { Uasm } from "../../hooks/useUasm";
 import type { AppState } from "../../types";
 import type { ProjectDetails, ProjectFolder, ProjectSkill, TeamSkill } from "../../types/projects";
 import { Dialog } from "../ui/Dialog";
+import { GroupChips } from "../ui/GroupChips";
 import { Findings } from "../ui/Findings";
 import { Hint } from "../ui/Hint";
 import { Menu } from "../ui/Menu";
@@ -203,10 +204,10 @@ function SuggestionsSection({ part, app, state, details }: SectionProps) {
           <div className="row"><strong className="row-text">Results for "{search.term}"</strong><button type="button" className="link-button" onClick={() => setSearch(null)}>Close results</button></div>
           {search.results.length === 0 && <p className="row value">No skills found.</p>}
           {search.results.map((item) => {
-            const installed = state.skills.some((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
+            const installed = state.skills.find((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
             return (
               <div className="row wrap" key={item.id}>
-                <SkillDot name={item.name} /><span className="row-text"><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
+                <SkillDot active={installed !== undefined && app.activeSkillIds.has(installed.id)} /><span className="row-text"><strong>{item.name}</strong><small>{item.source} · {item.installs.toLocaleString()} installs</small></span>
                 {installed ? <span className="tag success">In library</span> : <button type="button" className="link-button" aria-label={`Preview ${item.name} from ${item.source}`} disabled={busy} onClick={() => previewResult(item, app.setStagedSkills)}>Preview</button>}
               </div>
             );
@@ -244,6 +245,7 @@ function AddSkillsDialog({ part, app, state, details }: SectionProps) {
       </>}
     >
         <h3>Skills from your library</h3>
+        <GroupChips groups={app.groups} selected={draft.skillIds} onChange={(skillIds) => setDraft({ ...draft, skillIds })} />
         <SearchField aria-label="Filter skills" placeholder="Filter skills" value={filter} onChange={(event) => setFilter(event.target.value)} />
         <div className="choices">
           {shown.map((skill) => (

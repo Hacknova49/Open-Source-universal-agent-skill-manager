@@ -8,6 +8,7 @@ import { SkillDot } from "../ui/controls";
 
 export function DashboardView({ app, state, activity }: ViewProps & { activity: Activity[] }) {
   const {
+    activeSkillIds,
     agentsOnGlobalDirectory,
     busy,
     connectedAgents,
@@ -65,7 +66,7 @@ export function DashboardView({ app, state, activity }: ViewProps & { activity: 
             {state.skills.length === 0 && <div className="empty"><strong>No skills yet</strong><p>Import one to get started.</p></div>}
             {state.skills.slice(0, 5).map((skill) => (
               <button type="button" className="row" key={skill.id} title={skill.description} onClick={() => openLauncher(skill.id)}>
-                <SkillDot name={skill.name} />
+                <SkillDot active={activeSkillIds.has(skill.id)} />
                 <span className="row-text"><strong>{skill.name}</strong></span>
                 <ChevronRight className="chevron" aria-hidden />
               </button>

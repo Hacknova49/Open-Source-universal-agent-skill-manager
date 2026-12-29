@@ -55,6 +55,7 @@ pub(crate) fn collect_dependencies(
                 category: "Unchecked dependencies".into(),
                 severity: "medium".into(),
                 file: manifest.to_string_lossy().to_string(),
+                line: None,
                 description,
             });
         }
@@ -144,6 +145,7 @@ pub(crate) fn vulnerability_findings(
         category: "Dependency vulnerabilities".into(),
         severity: severity.into(),
         file: "Dependency manifests".into(),
+        line: None,
         description,
     };
     let results = response
@@ -216,6 +218,7 @@ pub(crate) fn query_known_vulnerabilities(
                 category: "Dependency vulnerabilities".into(),
                 severity: "medium".into(),
                 file: "Dependency manifests".into(),
+                line: None,
                 description: format!("Could not initialize the vulnerability client: {error}"),
             }];
         }
@@ -227,6 +230,7 @@ pub(crate) fn query_known_vulnerabilities(
                 category: "Dependency vulnerabilities".into(),
                 severity: "medium".into(),
                 file: "Dependency manifests".into(),
+                line: None,
                 description: format!("Could not prepare the dependency query: {error}"),
             }];
         }
@@ -244,6 +248,7 @@ pub(crate) fn query_known_vulnerabilities(
                     category: "Dependency vulnerabilities".into(),
                     severity: "medium".into(),
                     file: "Dependency manifests".into(),
+                    line: None,
                     description: format!(
                         "The vulnerability response could not be interpreted: {error}"
                     ),
@@ -253,6 +258,7 @@ pub(crate) fn query_known_vulnerabilities(
                 category: "Dependency vulnerabilities".into(),
                 severity: "medium".into(),
                 file: "Dependency manifests".into(),
+                line: None,
                 description: format!("Could not read the vulnerability response: {error}"),
             }],
         },
@@ -260,6 +266,7 @@ pub(crate) fn query_known_vulnerabilities(
             category: "Dependency vulnerabilities".into(),
             severity: "medium".into(),
             file: "Dependency manifests".into(),
+            line: None,
             description: format!(
                 "Could not reach OSV for dependency vulnerability checking: {error}"
             ),
@@ -393,6 +400,8 @@ pub(crate) fn starts_programs(text: &str) -> bool {
 pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> {
     let skill =
         read_skill_metadata(path).ok_or_else(|| "Could not read skill metadata".to_string())?;
+    // Taken first, so that a change during the inspection is noticed.
+    let content_hash = directory_hash(path).unwrap_or_default();
     let mut findings = Vec::new();
     let mut pending = vec![(path.to_path_buf(), PathBuf::new())];
     let mut manifests = Vec::new();
@@ -408,6 +417,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     category: "Filesystem".into(),
                     severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
+                    line: None,
                     description: "Symbolic links can expose files outside the skill directory; UASM will not copy this link.".into(),
                 });
                 continue;
@@ -419,6 +429,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                         category: "Unchecked dependencies".into(),
                         severity: "medium".into(),
                         file: relative_path.to_string_lossy().to_string(),
+                        line: None,
                         description: "The dependencies of the packages installed in this folder were not checked for known vulnerabilities.".into(),
                     });
                 }
@@ -456,6 +467,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     category: "Installation scripts".into(),
                     severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
+                    line: None,
                     description: "Installation-related files need review; UASM does not execute them.".into(),
                 });
             }
@@ -469,6 +481,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     category: "Inspection limits".into(),
                     severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
+                    line: None,
                     description: "Only the first 1 MiB of this file was inspected.".into(),
                 });
                 bytes.truncate(MAX_INSPECTED_BYTES as usize);
@@ -482,6 +495,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     category: "Executable files".into(),
                     severity: if program { "high" } else { "medium" }.into(),
                     file: relative_path.to_string_lossy().to_string(),
+                    line: None,
                     description:
                         "The skill contains code that an agent could run. Read it before installing."
                             .into(),
@@ -499,20 +513,26 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                     category: "Binary content".into(),
                     severity: "medium".into(),
                     file: relative_path.to_string_lossy().to_string(),
+                    line: None,
                     description: "File contains NUL bytes and needs manual review.".into(),
                 });
             }
             // Line breaks and extra spaces must not hide a phrase.
             let phrases = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let mut add = |category: &str, severity: &str, description: &str| {
-                findings.push(SecurityFinding {
-                    category: category.into(),
-                    severity: severity.into(),
-                    file: relative_path.to_string_lossy().to_string(),
-                    description: description.into(),
-                });
+            let mut add =
+                |category: &str, severity: &str, line: Option<usize>, description: &str| {
+                    findings.push(SecurityFinding {
+                        category: category.into(),
+                        severity: severity.into(),
+                        file: relative_path.to_string_lossy().to_string(),
+                        line,
+                        description: description.into(),
+                    });
+                };
+            let line_of = |matches: &dyn Fn(&str) -> bool| {
+                text.lines().position(matches).map(|index| index + 1)
             };
-            if [
+            let overrides = [
                 "ignore all previous instructions",
                 "ignore previous instructions",
                 "ignore all prior instructions",
@@ -526,32 +546,32 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 "do not tell the user",
                 "don't tell the user",
                 "without telling the user",
-            ]
-            .iter()
-            .any(|pattern| phrases.contains(pattern))
-            {
+            ];
+            let has_override = |text: &str| overrides.iter().any(|phrase| text.contains(phrase));
+            if has_override(&phrases) {
                 add(
                     "Prompt injection",
                     "high",
+                    line_of(&has_override),
                     "Text resembles an instruction to override an agent's prior or safety instructions.",
                 );
             }
-            if [
+            let credentials = [
                 // Also matches RSA, EC, OpenSSH, and encrypted keys.
                 "private key-----",
                 "github_pat_",
                 "ghp_",
                 "aws_secret_access_key",
                 "sk_live_",
-            ]
-            .iter()
-            .any(|pattern| text.contains(pattern))
-                || text.contains("api_key=")
-                || text.contains("api_key =")
-            {
+                "api_key=",
+                "api_key =",
+            ];
+            let has_credential = |text: &str| credentials.iter().any(|sign| text.contains(sign));
+            if has_credential(&text) {
                 add(
                     "Credential exposure",
                     "high",
+                    line_of(&has_credential),
                     "Text contains a pattern commonly associated with a credential. Values are not shown.",
                 );
             }
@@ -559,6 +579,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 add(
                     "Shell commands",
                     "high",
+                    line_of(&has_dangerous_command),
                     "Potentially destructive or obfuscated shell command text requires manual review; it was not executed.",
                 );
             }
@@ -566,6 +587,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 add(
                     "Destructive code",
                     "high",
+                    line_of(&has_destructive_code),
                     "Code that can delete whole folders requires manual review; it was not executed.",
                 );
             }
@@ -573,6 +595,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 add(
                     "Hidden code",
                     "high",
+                    line_of(&has_hidden_code),
                     "Text appears to decode hidden content and run it; it was not executed.",
                 );
             }
@@ -580,19 +603,24 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
                 add(
                     "Starts programs",
                     "medium",
+                    line_of(&starts_programs),
                     "The skill contains code that can start other programs.",
                 );
             }
-            if text.contains("curl ")
-                || text.contains("wget ")
-                || text.contains("invoke-webrequest")
-                || text.contains("iwr ")
-                || text.contains("http://")
-                || text.contains("https://")
-            {
+            let addresses = [
+                "curl ",
+                "wget ",
+                "invoke-webrequest",
+                "iwr ",
+                "http://",
+                "https://",
+            ];
+            let has_address = |text: &str| addresses.iter().any(|sign| text.contains(sign));
+            if has_address(&text) {
                 add(
                     "External network",
                     "low",
+                    line_of(&has_address),
                     "The skill references network access or external URLs.",
                 );
             }
@@ -615,6 +643,7 @@ pub(crate) fn inspect_skill_path(path: &Path) -> Result<SecurityReport, String> 
         risk_level: risk_level.into(),
         findings,
         disclaimer: SECURITY_DISCLAIMER.into(),
+        content_hash,
     })
 }
 
@@ -622,10 +651,10 @@ pub(crate) fn persist_security_report(report: &SecurityReport) -> Result<(), Str
     let findings_json =
         serde_json::to_string(&report.findings).map_err(|error| error.to_string())?;
     db()?.execute(
-        "INSERT INTO security_reports(skill_id, inspected_at, risk_level, findings_json)
-         VALUES (?1, CURRENT_TIMESTAMP, ?2, ?3)
-         ON CONFLICT(skill_id) DO UPDATE SET inspected_at=CURRENT_TIMESTAMP, risk_level=excluded.risk_level, findings_json=excluded.findings_json",
-        params![report.skill_id, report.risk_level, findings_json],
+        "INSERT INTO security_reports(skill_id, inspected_at, risk_level, findings_json, content_hash)
+         VALUES (?1, CURRENT_TIMESTAMP, ?2, ?3, ?4)
+         ON CONFLICT(skill_id) DO UPDATE SET inspected_at=CURRENT_TIMESTAMP, risk_level=excluded.risk_level, findings_json=excluded.findings_json, content_hash=excluded.content_hash",
+        params![report.skill_id, report.risk_level, findings_json, report.content_hash],
     ).map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -656,7 +685,7 @@ pub(crate) fn get_security_reports() -> Result<Vec<SecurityReport>, String> {
     let skills = scan_central_skills(&skills_root(&storage))?;
     let conn = db()?;
     let mut statement = conn
-        .prepare("SELECT skill_id, risk_level, findings_json FROM security_reports")
+        .prepare("SELECT skill_id, risk_level, findings_json, content_hash FROM security_reports")
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
@@ -664,12 +693,13 @@ pub(crate) fn get_security_reports() -> Result<Vec<SecurityReport>, String> {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })
         .map_err(|error| error.to_string())?;
     let mut reports = Vec::new();
     for row in rows {
-        let (skill_id, risk_level, json) = row.map_err(|error| error.to_string())?;
+        let (skill_id, risk_level, json, content_hash) = row.map_err(|error| error.to_string())?;
         if let Some(skill) = skills.iter().find(|skill| skill.id == skill_id) {
             reports.push(SecurityReport {
                 skill_id,
@@ -677,8 +707,102 @@ pub(crate) fn get_security_reports() -> Result<Vec<SecurityReport>, String> {
                 risk_level,
                 findings: serde_json::from_str(&json).map_err(|error| error.to_string())?,
                 disclaimer: SECURITY_DISCLAIMER.into(),
+                content_hash,
             });
         }
     }
     Ok(reports)
+}
+
+/// Inspects every skill in the library. One that cannot be inspected does not stop the others.
+#[tauri::command(async)]
+pub(crate) fn inspect_all_skills() -> Result<InspectionResult, String> {
+    let storage =
+        storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
+    let skills = scan_directory(&skills_root(&storage));
+    let inspected = in_parallel("inspect", &skills, |skill| {
+        Ok(inspect_skill_path(Path::new(&skill.path)))
+    })?;
+    let mut result = InspectionResult {
+        reports: Vec::new(),
+        failed: Vec::new(),
+    };
+    for (skill, report) in skills.iter().zip(inspected) {
+        match report.and_then(|report| persist_security_report(&report).map(|()| report)) {
+            Ok(report) => result.reports.push(report),
+            Err(error) => result.failed.push(format!("{}: {error}", skill.name)),
+        }
+    }
+    Ok(result)
+}
+
+/// Compares the skills with what was inspected. This reads every file, so it is only done
+/// where the answer is shown.
+#[tauri::command(async)]
+pub(crate) fn get_security_status() -> Result<Vec<SecurityStatus>, String> {
+    let storage =
+        storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
+    let skills = scan_directory(&skills_root(&storage));
+    let hashes = in_parallel("inspect", &skills, |skill| {
+        Ok(directory_hash(Path::new(&skill.path)).unwrap_or_default())
+    })?;
+    let conn = db()?;
+    let mut statement = conn
+        .prepare(
+            "SELECT CAST(strftime('%s', inspected_at) AS INTEGER), content_hash, reviewed_hash
+             FROM security_reports WHERE skill_id=?1",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut status = Vec::new();
+    for (skill, hash) in skills.into_iter().zip(hashes) {
+        let row = statement
+            .query_row([&skill.id], |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some((inspected_at, inspected, reviewed)) = row {
+            status.push(SecurityStatus {
+                skill_id: skill.id,
+                inspected_at: inspected_at.unwrap_or_default(),
+                changed: inspected != hash,
+                reviewed: !hash.is_empty() && reviewed == hash,
+            });
+        }
+    }
+    Ok(status)
+}
+
+/// Notes that the user read the findings. This only holds for the files as they are now.
+#[tauri::command(async)]
+pub(crate) fn set_security_review(
+    skill_id: String,
+    reviewed: bool,
+) -> Result<Vec<SecurityStatus>, String> {
+    let storage =
+        storage_path()?.ok_or_else(|| "No central skill storage configured".to_string())?;
+    let skill = scan_directory(&skills_root(&storage))
+        .into_iter()
+        .find(|skill| skill.id == skill_id)
+        .ok_or_else(|| "The selected skill is not in central storage".to_string())?;
+    let hash = if reviewed {
+        directory_hash(Path::new(&skill.path))?
+    } else {
+        String::new()
+    };
+    let changed = db()?
+        .execute(
+            "UPDATE security_reports SET reviewed_hash=?2
+             WHERE skill_id=?1 AND (?2='' OR content_hash=?2)",
+            params![skill_id, hash],
+        )
+        .map_err(|error| error.to_string())?;
+    if changed == 0 {
+        return Err("The skill changed since it was inspected. Scan it again first".into());
+    }
+    get_security_status()
 }

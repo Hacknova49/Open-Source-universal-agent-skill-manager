@@ -998,7 +998,7 @@ fn install_staged(
     wait_for_library()?;
     let mut installed: Vec<String> = Vec::new();
     for plan in plans.iter().filter(|plan| plan.hand_over) {
-        if let Err(error) = install_staged_skill_blocking(plan.staged.skill.path.clone()) {
+        if let Err(error) = install_staged_skill_blocking(plan.staged.skill.path.clone(), None) {
             let before = if installed.is_empty() {
                 String::new()
             } else {

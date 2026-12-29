@@ -45,7 +45,7 @@ function TagsForm({ app, state, skill }: ViewProps & { skill: Skill }) {
         <button type="button" className="primary" onClick={() => app.saveSkillTags(skill, withTags(draft))}>Save tags</button>
       </>}
     >
-      <p>Tags are kept in UASM; the skill's files do not change.</p>
+      <p>New skills are tagged automatically. Tags are kept in UASM; the skill's files do not change.</p>
       {tags.length > 0 && (
         <div className="tags" role="list" aria-label="Tags">
           {tags.map((tag) => (

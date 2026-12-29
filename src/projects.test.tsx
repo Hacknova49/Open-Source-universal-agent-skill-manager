@@ -49,7 +49,7 @@ const setStatusMessage = vi.fn();
 const setStagedSkills = vi.fn();
 const refresh = vi.fn(async () => {});
 const setBusy = vi.fn();
-const app = { busy: "", setStagedSkills } as unknown as Uasm;
+const app = { busy: "", setStagedSkills, groups: [{ id: 1, name: "Office", skillIds: ["pdf"] }] } as unknown as Uasm;
 
 function Projects() {
   const part = useProjects({ state, view: "projects", setBusy, setError, setStatusMessage, refresh });

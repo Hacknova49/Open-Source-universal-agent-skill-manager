@@ -57,14 +57,16 @@ beforeEach(() => {
   answers = {
     get_app_state: ready,
     get_shortcut_settings: {
-      launcherAccelerator: "", launcherRegistered: true, defaultAgentId: "claude", skillShortcuts: [], skillAgentTargets: {},
+      launcherAccelerator: "", launcherRegistered: true, defaultAgentId: "claude", skillShortcuts: [], typesCommands: true, typingSupported: true, skillAgentTargets: {},
     },
     get_skill_sources: [],
     get_github_auth_status: { tokenStored: false },
     get_security_reports: [],
+    get_security_status: [],
     get_start_at_login: false,
     get_capability_matrix: [],
     get_presets: [],
+    get_groups: [],
     get_activity: [],
     get_projects: [],
     get_git_backup_status: { gitAvailable: true, url: null, automatic: false, lastSync: null, lastError: null, pendingChanges: 0, items: [] },
@@ -316,6 +318,62 @@ describe("skill cards", () => {
   });
 });
 
+describe("tags and groups of skills", () => {
+  const blender = { id: 1, name: "Blender", skillIds: ["a", "b"] };
+  const cardNames = (section: HTMLElement) => within(section).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+  const section = (name: string) => screen.getByRole("heading", { level: 2, name }).closest("details")!;
+
+  it("groups and sorts skills by tag, and makes a group from a tag", async () => {
+    answers.get_app_state = { ...ready, skills: [skill("a"), { ...skill("b"), tags: ["Web"] }, { ...skill("c"), tags: ["3D", "Web"] }] };
+    answers.save_group = [{ id: 2, name: "Web", skillIds: ["b", "c"] }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    fireEvent.click(await screen.findByLabelText("Sort and select"));
+    fireEvent.click(screen.getByText("Sort by tag"));
+    expect(screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["Skill c", "Skill b", "Skill a"]);
+    fireEvent.change(screen.getByLabelText("Group skills"), { target: { value: "tag" } });
+    expect(cardNames(section("3D"))).toEqual(["Skill c"]);
+    expect(cardNames(section("Web"))).toEqual(["Skill c", "Skill b"]);
+    expect(cardNames(section("No tags"))).toEqual(["Skill a"]);
+    fireEvent.click(screen.getByLabelText("Actions for Web"));
+    fireEvent.click(screen.getByText("Save as group..."));
+    fireEvent.click(await screen.findByText("Save group (2)"));
+    await waitFor(() => expect(calls("save_group")).toEqual([{ id: null, name: "Web", skillIds: ["c", "b"] }]));
+    fireEvent.change(screen.getByLabelText("Group skills"), { target: { value: "group" } });
+    expect(cardNames(section("Not in a group"))).toEqual(["Skill a"]);
+  });
+
+  it("adds selected skills to a group that exists", async () => {
+    answers.get_app_state = { ...ready, skills: [skill("a"), skill("b"), skill("c")] };
+    answers.get_groups = [blender];
+    answers.save_group = [{ ...blender, skillIds: ["a", "b", "c"] }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    fireEvent.click(await screen.findByLabelText("Select Skill c"));
+    fireEvent.click(screen.getByText("Add to group"));
+    fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "blender" } });
+    fireEvent.click(screen.getByText("Save group (1)"));
+    await waitFor(() => expect(calls("save_group")).toEqual([{ id: 1, name: "Blender", skillIds: ["a", "b", "c"] }]));
+  });
+
+  it("turns a whole group off, and puts it into a preset", async () => {
+    const entry = (skillId: string, status: string) => ({ skillId, skillName: skillId, agentId: "claude", agentName: "Claude Code", status, managed: false, connected: true, detail: "" });
+    answers.get_app_state = { ...ready, agents: [{ ...claude, connected: true, usesGlobalDirectory: true }], skills: [skill("a"), skill("b"), skill("c")] };
+    answers.get_groups = [blender];
+    answers.get_capability_matrix = [entry("a", "enabled"), entry("b", "enabled")];
+    answers.apply_group = [entry("a", "available"), entry("b", "available")];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Groups"));
+    fireEvent.click(await screen.findByLabelText("Turn off Blender for Claude Code"));
+    expect(await screen.findByText("0 of 2 on")).toBeTruthy();
+    expect(calls("apply_group")).toEqual([{ id: 1, agentIds: ["claude"], mode: "remove" }]);
+    fireEvent.click(await findPage("Presets"));
+    fireEvent.click(await screen.findByText("New preset"));
+    fireEvent.click(screen.getByRole("button", { name: "Blender (2)" }));
+    expect(screen.getByText("Save preset (2)")).toBeTruthy();
+  });
+});
+
 describe("installing several skills", () => {
   const staged = (id: string, riskLevel: string) => ({ skill: { ...skill(id), path: `C:\\staged\\${id}` }, securityReport: { skillId: id, skillName: id, riskLevel, findings: [], disclaimer: "" } });
 
@@ -332,6 +390,17 @@ describe("installing several skills", () => {
     expect(calls("install_staged_skills")).toEqual([{ stagedPaths: ["C:\\staged\\b", "C:\\staged\\c"] }]);
     // The skill that was skipped is still there to review.
     expect(screen.getByLabelText("Read SKILL.md of Skill d")).toBeTruthy();
+  });
+
+  it("installs into a group", async () => {
+    answers.preview_local_skill = [staged("b", "low"), staged("c", "low")];
+    answers.install_staged_skills = { skills: [skill("a"), skill("b"), skill("c")], installed: ["b", "c"], unchanged: 0, failed: [] };
+    render(<App />);
+    fireEvent.click(await screen.findByText("Import skill"));
+    fireEvent.change(await screen.findByLabelText(/Skill group/), { target: { value: " Blender " } });
+    fireEvent.click(screen.getByText("Install all (2)"));
+    expect(await screen.findByText(/Added to the group "Blender"/)).toBeTruthy();
+    expect(calls("install_staged_skills")).toEqual([{ stagedPaths: ["C:\\staged\\b", "C:\\staged\\c"], group: "Blender" }]);
   });
 
   it("says which skills could not be installed", async () => {
@@ -413,5 +482,68 @@ describe("reviewing findings", () => {
     expect(screen.getByText("3 files").closest("details")!.textContent).toContain("b.csv");
     const order = screen.getByText("Shell commands").compareDocumentPosition(screen.getByText("External network"));
     expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("groups, dots and shortcuts", () => {
+  const entry = { skillId: "a", skillName: "Skill a", agentId: "claude", agentName: "Claude Code", status: "enabled", managed: false, connected: true, detail: "" };
+
+  it("adds all skills with a tag to a group", async () => {
+    answers.get_app_state = { ...ready, skills: [{ ...skill("a"), tags: ["Blender"] }, { ...skill("b"), tags: ["blender"] }, skill("c")] };
+    answers.save_group = [{ id: 1, name: "3D", skillIds: ["a", "b"] }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Groups"));
+    fireEvent.click(await screen.findByText("New group"));
+    fireEvent.change(await screen.findByLabelText("Group name"), { target: { value: "3D" } });
+    fireEvent.click(screen.getByRole("button", { name: "Blender (2)" }));
+    fireEvent.click(screen.getByText("Save group (2)"));
+    await waitFor(() => expect(calls("save_group")).toEqual([{ id: null, name: "3D", skillIds: ["a", "b"] }]));
+  });
+
+  it("shows which skills and groups are active", async () => {
+    answers.get_app_state = { ...ready, skills: [skill("a"), skill("b")] };
+    answers.get_capability_matrix = [entry, { ...entry, skillId: "b", status: "available" }];
+    answers.get_groups = [{ id: 1, name: "Both", skillIds: ["a", "b"] }, { id: 2, name: "First", skillIds: ["a"] }];
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Skills"));
+    const dot = (name: string) => within(screen.getByRole("heading", { name }).closest("article")!).getAllByRole("img")[0].getAttribute("aria-label");
+    await waitFor(() => expect(dot("Skill a")).toBe("Active"));
+    expect(dot("Skill b")).toBe("Not active");
+    fireEvent.click(screen.getByTitle("Groups"));
+    await waitFor(() => expect(dot("Both")).toBe("Partly active"));
+    expect(dot("First")).toBe("Active");
+  });
+
+  it("gives a group a shortcut by pressing the keys", async () => {
+    answers.get_groups = [{ id: 7, name: "Reviewing", skillIds: ["a"] }];
+    answers.set_skill_shortcut = answers.get_shortcut_settings;
+    render(<App />);
+    fireEvent.click(await findPage("Shortcuts"));
+    fireEvent.change(await screen.findByLabelText("Find a skill or group"), { target: { value: "review" } });
+    fireEvent.click(await screen.findByLabelText("Shortcut for Reviewing"));
+    fireEvent.keyDown(screen.getByLabelText("Keys for Reviewing"), { key: "c", code: "KeyC", ctrlKey: true, altKey: true });
+    fireEvent.click(screen.getByText("Assign"));
+    await waitFor(() => expect(calls("set_skill_shortcut")).toEqual([{ skillId: "group:7", accelerator: "Ctrl+Alt+C" }]));
+  });
+
+  it("puts what needs attention first and remembers a review", async () => {
+    const finding = { category: "Shell commands", severity: "high", file: "run.sh", line: 4, description: "Deletes files." };
+    const status = { skillId: "a", inspectedAt: 1_700_000_000, changed: false, reviewed: false };
+    answers.get_app_state = { ...ready, skills: [skill("a"), skill("b")], agents: [{ ...claude, connected: true }] };
+    answers.get_capability_matrix = [entry];
+    answers.get_security_reports = [{ skillId: "a", skillName: "Skill a", riskLevel: "high", findings: [finding], disclaimer: "" }];
+    answers.get_security_status = [status];
+    answers.set_security_review = [{ ...status, reviewed: true }];
+    render(<App />);
+    fireEvent.click(await findPage("Security"));
+    expect(await screen.findByText("Shell commands · On in Claude Code")).toBeTruthy();
+    expect(screen.getByText("Never scanned")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Findings of Skill a"));
+    expect(await screen.findByText("run.sh, line 4")).toBeTruthy();
+    fireEvent.click(screen.getByText("Mark as reviewed"));
+    await waitFor(() => expect(screen.queryByText("Shell commands · On in Claude Code")).toBeNull());
+    expect(calls("set_security_review")).toEqual([{ skillId: "a", reviewed: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "1Reviewed" }));
+    expect(screen.getByText("Skill a")).toBeTruthy();
   });
 });

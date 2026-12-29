@@ -1,10 +1,11 @@
-import { Bot, CloudUpload, Compass, Folder, Grid3x3, HeartPulse, Keyboard, Layers, LayoutDashboard, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Bot, Boxes, CloudUpload, Compass, Folder, Grid3x3, HeartPulse, Keyboard, Layers, LayoutDashboard, Server, Settings, ShieldCheck, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import type { View } from "../types";
 import { Tile, type Colour } from "./ui/controls";
 
 const ICONS: Record<View, [LucideIcon, Colour]> = {
   dashboard: [LayoutDashboard, "blue"],
   skills: [Layers, "indigo"],
+  groups: [Boxes, "orange"],
   presets: [SlidersHorizontal, "purple"],
   projects: [Folder, "teal"],
   agents: [Bot, "blue"],

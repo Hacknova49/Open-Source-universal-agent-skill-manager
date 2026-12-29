@@ -12,6 +12,7 @@
 //! in `git_backup_items`, so the next synchronization reaches the same question again.
 
 use super::activity::skill_tags;
+use super::presets::{GROUPS, Kind, PRESETS};
 use super::updates::Origin;
 use super::*;
 use std::{
@@ -1575,7 +1576,7 @@ impl Library {
 }
 
 // ---------------------------------------------------------------------------------------
-// Categories, tags, sources and presets
+// Categories, tags, sources, presets and groups
 // ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1611,13 +1612,18 @@ struct ManifestFile {
     version: u32,
     skills: BTreeMap<String, SkillDetails>,
     presets: Vec<PresetDetails>,
+    /// Missing in a backup by a version of UASM without groups, which is not the same as
+    /// having none: such a version must not delete the groups of other computers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<Vec<PresetDetails>>,
 }
 
 /// The same, by lower-case skill folder and preset name.
 #[derive(Clone, Debug, Default)]
 struct Manifest {
     skills: BTreeMap<String, SkillDetails>,
-    presets: BTreeMap<String, PresetDetails>,
+    presets: Presets,
+    groups: Option<Presets>,
 }
 
 impl Manifest {
@@ -1668,13 +1674,19 @@ impl Manifest {
                 .collect();
             manifest.skills.insert(name.to_lowercase(), details);
         }
-        for mut preset in file.presets.into_iter().take(500) {
-            if preset.name.trim().is_empty() || !fits(&preset.name, 60) {
-                continue;
+        let valid_sets = |sets: Vec<PresetDetails>| {
+            let mut valid = Presets::new();
+            for mut set in sets.into_iter().take(500) {
+                if set.name.trim().is_empty() || !fits(&set.name, 60) {
+                    continue;
+                }
+                set.skills.retain(|folder| fits(folder, 255));
+                valid.insert(set.name.to_lowercase(), set);
             }
-            preset.skills.retain(|folder| fits(folder, 255));
-            manifest.presets.insert(preset.name.to_lowercase(), preset);
-        }
+            valid
+        };
+        manifest.presets = valid_sets(file.presets);
+        manifest.groups = file.groups.map(valid_sets);
         Ok(Some(manifest))
     }
 
@@ -1688,6 +1700,10 @@ impl Manifest {
                 .map(|(key, details)| (names.get(key).unwrap_or(key).clone(), details.clone()))
                 .collect(),
             presets: self.presets.values().cloned().collect(),
+            groups: self
+                .groups
+                .as_ref()
+                .map(|groups| groups.values().cloned().collect()),
         };
         let mut bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
         bytes.push(b'\n');
@@ -1724,29 +1740,8 @@ impl Manifest {
             };
             manifest.skills.insert(key.clone(), details);
         }
-        let mut statement = conn
-            .prepare(
-                "SELECT name, skill_folder FROM presets
-                 LEFT JOIN preset_skills ON preset_id=id",
-            )
-            .map_err(sql_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })
-            .map_err(sql_error)?;
-        for row in rows {
-            let (name, folder) = row.map_err(sql_error)?;
-            manifest
-                .presets
-                .entry(name.to_lowercase())
-                .or_insert_with(|| PresetDetails {
-                    name,
-                    skills: BTreeSet::new(),
-                })
-                .skills
-                .extend(folder);
-        }
+        manifest.presets = read_presets(conn, &PRESETS)?;
+        manifest.groups = Some(read_presets(conn, &GROUPS)?);
         Ok(manifest)
     }
 
@@ -1791,7 +1786,35 @@ fn merge_details(base: &SkillDetails, mine: &SkillDetails, theirs: &SkillDetails
     }
 }
 
+/// Presets or groups, by lower-case name.
 type Presets = BTreeMap<String, PresetDetails>;
+
+fn read_presets(conn: &Connection, kind: &Kind) -> Result<Presets, String> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT name, skill_folder FROM {} LEFT JOIN {} ON {}=id",
+            kind.table, kind.members, kind.owner
+        ))
+        .map_err(sql_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(sql_error)?;
+    let mut presets = Presets::new();
+    for row in rows {
+        let (name, folder) = row.map_err(sql_error)?;
+        presets
+            .entry(name.to_lowercase())
+            .or_insert_with(|| PresetDetails {
+                name,
+                skills: BTreeSet::new(),
+            })
+            .skills
+            .extend(folder);
+    }
+    Ok(presets)
+}
 
 fn merge_presets(base: &Presets, mine: &Presets, theirs: &Presets) -> Presets {
     let keys = mine.keys().chain(theirs.keys()).collect::<BTreeSet<_>>();
@@ -1867,24 +1890,54 @@ fn write_details(conn: &Connection, folder: &Path, details: &SkillDetails) -> Re
         )
         .map_err(sql_error)?;
     }
+    // Tags from another computer include what its user removed.
+    if !details.tags.is_empty() {
+        tagging::mark_tagged(conn, &tag_folder)?;
+    }
     Ok(())
 }
 
-/// Writes only the presets that differ. Returns whether there were any.
-fn write_presets(conn: &Connection, current: &Presets, wanted: &Presets) -> Result<bool, String> {
+/// Writes only the presets or groups that differ. Returns whether there were any.
+fn write_presets(
+    conn: &Connection,
+    kind: &Kind,
+    current: &Presets,
+    wanted: &Presets,
+) -> Result<bool, String> {
+    let Kind {
+        table,
+        members,
+        owner,
+        ..
+    } = kind;
     let mut changed = false;
     for (key, preset) in current {
         if wanted.contains_key(key) {
             continue;
         }
         changed = true;
+        if *table == GROUPS.table {
+            let id = conn
+                .query_row(
+                    "SELECT id FROM skill_groups WHERE name=?1",
+                    [&preset.name],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            presets::forget_group_shortcut(conn, id)?;
+        }
         conn.execute(
-            "DELETE FROM preset_skills WHERE preset_id IN (SELECT id FROM presets WHERE name=?1)",
+            &format!(
+                "DELETE FROM {members} WHERE {owner} IN (SELECT id FROM {table} WHERE name=?1)"
+            ),
             [&preset.name],
         )
         .map_err(sql_error)?;
-        conn.execute("DELETE FROM presets WHERE name=?1", [&preset.name])
-            .map_err(sql_error)?;
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE name=?1"),
+            [&preset.name],
+        )
+        .map_err(sql_error)?;
     }
     for (key, preset) in wanted {
         if current.get(key) == Some(preset) {
@@ -1892,27 +1945,27 @@ fn write_presets(conn: &Connection, current: &Presets, wanted: &Presets) -> Resu
         }
         changed = true;
         conn.execute(
-            "INSERT OR IGNORE INTO presets(name) VALUES (?1)",
+            &format!("INSERT OR IGNORE INTO {table}(name) VALUES (?1)"),
             [&preset.name],
         )
         .map_err(sql_error)?;
         let id: i64 = conn
             .query_row(
-                "SELECT id FROM presets WHERE name=?1",
+                &format!("SELECT id FROM {table} WHERE name=?1"),
                 [&preset.name],
                 |row| row.get(0),
             )
             .map_err(sql_error)?;
         conn.execute(
-            "UPDATE presets SET name=?2 WHERE id=?1",
+            &format!("UPDATE {table} SET name=?2 WHERE id=?1"),
             params![id, preset.name],
         )
         .map_err(sql_error)?;
-        conn.execute("DELETE FROM preset_skills WHERE preset_id=?1", [id])
+        conn.execute(&format!("DELETE FROM {members} WHERE {owner}=?1"), [id])
             .map_err(sql_error)?;
         for folder in &preset.skills {
             conn.execute(
-                "INSERT OR IGNORE INTO preset_skills(preset_id, skill_folder) VALUES (?1, ?2)",
+                &format!("INSERT OR IGNORE INTO {members}({owner}, skill_folder) VALUES (?1, ?2)"),
                 params![id, folder],
             )
             .map_err(sql_error)?;
@@ -2596,6 +2649,7 @@ fn synchronize_once(git: &Git, result: &mut GitBackupResult) -> Result<bool, Str
             }
         } else if was_here {
             write_details(&transaction, &plan.folder, &SkillDetails::default())?;
+            tagging::forget_tagged(&transaction, &folder_key(&plan.folder))?;
             transaction
                 .execute(
                     "DELETE FROM security_reports WHERE skill_id=?1",
@@ -2612,9 +2666,19 @@ fn synchronize_once(git: &Git, result: &mut GitBackupResult) -> Result<bool, Str
         &mine.presets,
         &remote_manifest.presets,
     );
-    if write_presets(&transaction, &mine.presets, &manifest.presets)? {
+    if write_presets(&transaction, &PRESETS, &mine.presets, &manifest.presets)? {
         result.details_received = true;
     }
+    let my_groups = mine.groups.unwrap_or_default();
+    let base_groups = base_manifest.groups.unwrap_or_default();
+    let groups = match &remote_manifest.groups {
+        Some(theirs) => merge_presets(&base_groups, &my_groups, theirs),
+        None => my_groups.clone(),
+    };
+    if write_presets(&transaction, &GROUPS, &my_groups, &groups)? {
+        result.details_received = true;
+    }
+    manifest.groups = Some(groups);
     transaction
         .execute("DELETE FROM git_backup_items", [])
         .map_err(sql_error)?;
@@ -2713,7 +2777,7 @@ fn synchronize(interactive: bool, result: &mut GitBackupResult) -> Result<(), St
             counted_skills(result.uploaded.len())
         ));
     } else if result.details_uploaded {
-        done.push("uploaded categories, tags and presets".into());
+        done.push("uploaded categories, tags, presets and groups".into());
     }
     if !result.received.is_empty() {
         done.push(format!(
@@ -2721,7 +2785,7 @@ fn synchronize(interactive: bool, result: &mut GitBackupResult) -> Result<(), St
             counted_skills(result.received.len())
         ));
     } else if result.details_received {
-        done.push("received categories, tags and presets".into());
+        done.push("received categories, tags, presets and groups".into());
     }
     if !done.is_empty() {
         record_activity("backup", &format!("Git backup: {}", done.join(", ")));

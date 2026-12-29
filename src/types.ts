@@ -33,7 +33,7 @@ export type Skill = {
   author: string | null;
   compatibility: string[];
   dependencies: string[];
-  /** Tags the user gave the skill in UASM. */
+  /** Tags in UASM. For a skill that is not installed yet, the tags it would get. */
   tags: string[];
 };
 
@@ -64,7 +64,7 @@ export type AppState = {
 /** Bytes while downloading, files while extracting, and skills while inspecting. */
 export type DownloadProgress = { phase: "download" | "extract" | "inspect"; done: number; total: number | null };
 
-export type View = "dashboard" | "skills" | "presets" | "health" | "projects" | "backup" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
+export type View = "dashboard" | "skills" | "groups" | "presets" | "health" | "projects" | "backup" | "agents" | "shortcuts" | "sources" | "security" | "mcp" | "capabilities" | "settings";
 
 export type SkillShortcut = {
   skillId: string;
@@ -76,7 +76,11 @@ export type ShortcutSettings = {
   launcherAccelerator: string;
   launcherRegistered: boolean;
   defaultAgentId: string;
+  /** Shortcuts of skills by skill ID, and of groups by "group:" and their ID. */
   skillShortcuts: SkillShortcut[];
+  /** A shortcut types the command of its skill into the active app. */
+  typesCommands: boolean;
+  typingSupported: boolean;
   skillAgentTargets: Record<string, string>;
 };
 
@@ -97,6 +101,8 @@ export type SecurityFinding = {
   category: string;
   severity: string;
   file: string;
+  /** Where in the file it is, when it is in one place. */
+  line: number | null;
   description: string;
 };
 
@@ -106,6 +112,17 @@ export type SecurityReport = {
   riskLevel: string;
   findings: SecurityFinding[];
   disclaimer: string;
+};
+
+/** Whether the inspection of a library skill still says something about its files. */
+export type SecurityStatus = {
+  skillId: string;
+  /** Seconds since 1970. */
+  inspectedAt: number;
+  /** The files may not be the ones that were inspected. */
+  changed: boolean;
+  /** The user read the findings for exactly these files. */
+  reviewed: boolean;
 };
 
 export type StagedSkill = {

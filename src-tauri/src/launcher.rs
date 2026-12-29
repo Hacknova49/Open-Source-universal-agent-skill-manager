@@ -69,7 +69,6 @@ pub(crate) fn get_active_agent_blocking() -> Result<ActiveAgent, String> {
 
 /// Editors put their name in the title as a part of its own, such as "main.rs - app - Cursor".
 /// Other windows can mention the word, such as a web page about the CSS cursor.
-#[cfg(any(windows, test))]
 pub(crate) fn agent_in_title(title: &str) -> Option<(&'static str, &'static str)> {
     [("cursor", "Cursor"), ("windsurf", "Windsurf")]
         .into_iter()
@@ -77,57 +76,37 @@ pub(crate) fn agent_in_title(title: &str) -> Option<(&'static str, &'static str)
 }
 
 pub(crate) fn detect_active_agent() -> Result<ActiveAgent, String> {
-    #[cfg(windows)]
-    {
-        use std::{os::windows::process::CommandExt, process::Command};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
-$signature = @'
-[DllImport("user32.dll")]
-public static extern System.IntPtr GetForegroundWindow();
-[DllImport("user32.dll", CharSet=CharSet.Unicode)]
-public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder text, int count);
-'@
-$type = Add-Type -MemberDefinition $signature -Name UasmForeground -Namespace Uasm -PassThru
-$hwnd = $type::GetForegroundWindow()
-$title = New-Object System.Text.StringBuilder 512
-$type::GetWindowText($hwnd, $title, $title.Capacity) | Out-Null
-Write-Output $title.ToString()
-"#;
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let title = match output {
-            Ok(output) if output.status.success() => {
-                String::from_utf8_lossy(&output.stdout).trim().to_string()
-            }
-            _ => String::new(),
-        };
-        let agent = agent_in_title(&title);
-        let application = if title.is_empty() {
-            "Unknown application".into()
-        } else {
-            title.clone()
-        };
-        return Ok(ActiveAgent {
-            application,
-            agent_id: agent.map(|(id, _)| id.into()),
-            agent_name: agent.map(|(_, name)| name.into()),
-            project: title
-                .split(" - ")
-                .next()
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
-        });
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(ActiveAgent {
+    Ok(active_agent_in(&typing::focused_window()))
+}
+
+pub(crate) fn active_agent_in(window: &typing::FocusedWindow) -> ActiveAgent {
+    if !typing::SUPPORTED {
+        return ActiveAgent {
             application: "Active application detection is unavailable on this platform".into(),
             agent_id: None,
             agent_name: None,
             project: None,
-        })
+        };
+    }
+    let agent = typing::agent_in_window(window);
+    ActiveAgent {
+        application: if window.title.is_empty() {
+            "Unknown application".into()
+        } else {
+            window.title.clone()
+        },
+        agent_name: agent.and_then(|id| {
+            agent_definitions()
+                .into_iter()
+                .find(|agent| agent.id == id)
+                .map(|agent| agent.name.to_string())
+        }),
+        agent_id: agent.map(str::to_string),
+        project: window
+            .title
+            .split(" - ")
+            .next()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
     }
 }

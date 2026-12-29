@@ -149,7 +149,7 @@ function HistoryPanel({ part, busy }: { part: Part; busy: string }) {
               <div className="row" key={entry.commit} title={entry.message}>
                 <span className="row-text">
                   <strong>{time(entry.date)}</strong>
-                  <small>{entry.changes.length === 0 ? "Categories, tags or presets" : entry.changes.map((change) => `${CHANGES[change.change]} ${change.skill}`).join(", ")}</small>
+                  <small>{entry.changes.length === 0 ? "Categories, tags, presets or groups" : entry.changes.map((change) => `${CHANGES[change.change]} ${change.skill}`).join(", ")}</small>
                 </span>
                 <button type="button" className="link-button" aria-label={`Restore from ${time(entry.date)}`} disabled={Boolean(busy)} onClick={() => openVersion(entry)}>Restore...</button>
               </div>

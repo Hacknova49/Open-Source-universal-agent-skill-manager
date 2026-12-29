@@ -10,7 +10,7 @@ function describe(result: GitBackupResult) {
   const parts: string[] = [];
   if (result.uploaded.length > 0) parts.push(`uploaded ${skills(result.uploaded.length)}`);
   if (result.received.length > 0) parts.push(`received ${skills(result.received.length)}`);
-  if (parts.length === 0 && (result.detailsUploaded || result.detailsReceived)) parts.push("updated categories, tags and presets");
+  if (parts.length === 0 && (result.detailsUploaded || result.detailsReceived)) parts.push("updated categories, tags, presets and groups");
   const done = parts.length > 0 ? `Synchronized: ${parts.join(", ")}.` : "Everything is up to date.";
   const risky = result.received.filter((change) => change.riskLevel === "high").map((change) => change.skill);
   return [

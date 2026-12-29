@@ -167,6 +167,7 @@ fn computers_stay_in_step_and_conflicts_wait_for_the_user() {
     let id = |name: &str| skills.iter().find(|s| s.name == name).unwrap().id.clone();
     library::set_skill_category(id("a"), "Writing".into()).unwrap();
     presets::save_preset(None, "Work".into(), vec![id("a"), id("b")]).unwrap();
+    presets::save_group(None, "Letters".into(), vec![id("a")]).unwrap();
     let result = connect_repository(&url).unwrap();
     assert_eq!(result.uploaded.len(), 3);
     assert_eq!(result.status.pending_changes, 0);
@@ -184,6 +185,7 @@ fn computers_stay_in_step_and_conflicts_wait_for_the_user() {
     let a = skills.iter().find(|skill| skill.name == "a").unwrap();
     assert_eq!(a.category, "Writing");
     assert_eq!(presets::get_presets().unwrap()[0].skill_ids.len(), 2);
+    assert_eq!(presets::get_groups().unwrap()[0].skill_ids.len(), 1);
 
     // Edits and deletions of one computer reach the other one; old versions are kept.
     second.write("a", "a2");

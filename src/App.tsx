@@ -24,7 +24,7 @@ import { CapabilitiesView } from "./components/views/CapabilitiesView";
 import { DashboardView } from "./components/views/DashboardView";
 import { HealthView } from "./components/views/HealthView";
 import { McpView } from "./components/views/McpView";
-import { PresetsView } from "./components/views/PresetsView";
+import { GroupsView, PresetsView } from "./components/views/PresetsView";
 import { ProjectsView } from "./components/views/ProjectsView";
 import { SecurityView } from "./components/views/SecurityView";
 import { SettingsView } from "./components/views/SettingsView";
@@ -44,20 +44,21 @@ import { describeProgress } from "./utils/format";
 const VIEWS: { id: View; label: string; title: string; subtitle: string }[] = [
   { id: "dashboard", label: "Dashboard", title: "Dashboard", subtitle: "Your skill library and coding agents at a glance" },
   { id: "skills", label: "Skills", title: "Skill Explorer", subtitle: "Search, inspect and share the skills in your library" },
+  { id: "groups", label: "Groups", title: "Skill Groups", subtitle: "Skills that belong together, switched on or off at once" },
   { id: "presets", label: "Presets", title: "Presets", subtitle: "Groups of skills you turn on for an agent with one click" },
   { id: "projects", label: "Projects", title: "Project Skills", subtitle: "Skills that belong to one code project" },
   { id: "agents", label: "Agents", title: "Coding Agents", subtitle: "Agents installed on this computer and where they find skills" },
   { id: "capabilities", label: "Capabilities", title: "Capability Explorer", subtitle: "See which agent can use which skill" },
   { id: "mcp", label: "MCP Servers", title: "MCP Servers", subtitle: "Manage the servers in your MCP configuration files" },
-  { id: "shortcuts", label: "Shortcuts", title: "Shortcuts", subtitle: "Open skills from anywhere with the keyboard" },
+  { id: "shortcuts", label: "Shortcuts", title: "Shortcuts", subtitle: "Bring skills into any chat with the keyboard" },
   { id: "sources", label: "Sources", title: "Skill Sources", subtitle: "Find new skills and preview them before installing" },
   { id: "health", label: "Health", title: "Skill Health", subtitle: "What your skills cost, which ones overlap, and how to improve them" },
-  { id: "security", label: "Security", title: "Security Center", subtitle: "Check skills for risky instructions and commands" },
+  { id: "security", label: "Security", title: "Security Center", subtitle: "What needs a look, and what you can do about it" },
   { id: "backup", label: "Git Backup", title: "Git Backup", subtitle: "Keep your library in a private repository and on all your computers" },
   { id: "settings", label: "Settings", title: "Settings", subtitle: "Library location, backup and restore" },
 ];
 const page = (id: View) => VIEWS.find((item) => item.id === id)!;
-const MAIN = (["dashboard", "skills", "agents", "sources", "projects"] as View[]).map(page);
+const MAIN = (["dashboard", "skills", "groups", "agents", "sources", "projects"] as View[]).map(page);
 const MORE = (["presets", "capabilities", "mcp", "shortcuts", "health", "security", "backup"] as View[]).map(page);
 
 function App() {
@@ -139,10 +140,12 @@ function App() {
           <div className="actions">
             {view === "skills" && selectedSkillIds.length > 0 && <>
               <button type="button" className="secondary" onClick={() => exportSkills(state.skills.filter((skill) => selectedSkillIds.includes(skill.id)))} disabled={Boolean(busy)}>Export selected ({selectedSkillIds.length})</button>
-              <button type="button" className="secondary" onClick={() => setPresetDraft({ id: null, name: "", skillIds: selectedSkillIds })} disabled={Boolean(busy)}>Save as preset</button>
+              <button type="button" className="secondary" onClick={() => setPresetDraft({ kind: "group", id: null, name: "", skillIds: selectedSkillIds })} disabled={Boolean(busy)}>Add to group</button>
+              <button type="button" className="secondary" onClick={() => setPresetDraft({ kind: "preset", id: null, name: "", skillIds: selectedSkillIds })} disabled={Boolean(busy)}>Save as preset</button>
             </>}
             {view === "skills" && <button type="button" className="secondary" onClick={checkSkillUpdates} disabled={Boolean(busy)}>Check for updates</button>}
-            {view === "presets" && <button type="button" className="primary" onClick={() => setPresetDraft({ id: null, name: "", skillIds: [] })} disabled={Boolean(busy) || state.skills.length === 0}><Plus aria-hidden />New preset</button>}
+            {view === "groups" && <button type="button" className="primary" onClick={() => setPresetDraft({ kind: "group", id: null, name: "", skillIds: [] })} disabled={Boolean(busy) || state.skills.length === 0}><Plus aria-hidden />New group</button>}
+            {view === "presets" && <button type="button" className="primary" onClick={() => setPresetDraft({ kind: "preset", id: null, name: "", skillIds: [] })} disabled={Boolean(busy) || state.skills.length === 0}><Plus aria-hidden />New preset</button>}
             {view === "agents" && <button type="button" className="primary" onClick={registerAgent} disabled={Boolean(busy)}><Plus aria-hidden />Register agent</button>}
             {(view === "dashboard" || view === "skills") && (
               <span className="button-pair">
@@ -169,6 +172,7 @@ function App() {
         <div className="page" key={view}>
           {view === "dashboard" && <DashboardView app={app} state={state} activity={activity} />}
           {view === "skills" && <SkillsView app={app} state={state} />}
+          {view === "groups" && <GroupsView app={app} state={state} />}
           {view === "presets" && <PresetsView app={app} state={state} />}
           {view === "projects" && <ProjectsView part={projects} app={app} state={state} />}
           {view === "health" && <HealthView part={health} app={app} state={state} />}

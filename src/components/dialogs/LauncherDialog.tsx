@@ -1,14 +1,16 @@
 import { Search, X } from "lucide-react";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Overlay } from "../ui/Dialog";
-import { SkillDot } from "../ui/controls";
+import { Alert, SkillDot } from "../ui/controls";
 
 export function LauncherDialog({ app, state }: ViewProps) {
   const {
     activeAgent,
+    activeSkillIds,
     busy,
     copyInvocationPrompt,
     detectedAgents,
+    error,
     launcherAgentId,
     launcherOpen,
     launcherQuery,
@@ -29,10 +31,11 @@ export function LauncherDialog({ app, state }: ViewProps) {
         <input autoFocus aria-label="Search skills" value={launcherQuery} onChange={(event) => setLauncherQuery(event.target.value)} placeholder="Choose a skill" />
         <button type="button" className="icon-button" onClick={close} aria-label="Close launcher"><X aria-hidden /></button>
       </div>
+      {error && <div className="group"><Alert>{error}</Alert></div>}
       <div className="spotlight-results">
         {shown.map((skill) => (
           <button type="button" className={launcherSkillId === skill.id ? "spotlight-item selected" : "spotlight-item"} aria-pressed={launcherSkillId === skill.id} key={skill.id} onClick={() => setLauncherSkillId(skill.id)}>
-            <SkillDot name={skill.name} />
+            <SkillDot active={activeSkillIds.has(skill.id)} />
             <span><strong>{skill.name}</strong><small>{skill.description}</small></span>
           </button>
         ))}

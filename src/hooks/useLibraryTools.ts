@@ -3,6 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import type { Agent, AppState, CapabilityEntry, MarketplaceSkill, Preset, SecurityReport, Skill, SkillUpdate, StagedSkill, View } from "../types";
 
+/** Presets and groups are both named sets of skills. */
+export type SetKind = "preset" | "group";
+export type SetDraft = { kind: SetKind; id: number | null; name: string; skillIds: string[] };
+
 type Options = {
   state: AppState | null;
   view: View;
@@ -21,7 +25,8 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
   const [marketplaceResults, setMarketplaceResults] = useState<MarketplaceSkill[] | null>(null);
   const [skillUpdates, setSkillUpdates] = useState<SkillUpdate[] | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
-  const [presetDraft, setPresetDraft] = useState<{ id: number | null; name: string; skillIds: string[] } | null>(null);
+  const [groups, setGroups] = useState<Preset[]>([]);
+  const [presetDraft, setPresetDraft] = useState<SetDraft | null>(null);
   const [skillDocument, setSkillDocument] = useState<{ title: string; text: string } | null>(null);
   const skills = state?.skills;
   const initialized = Boolean(state?.initialized);
@@ -50,6 +55,19 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
       .catch((reason) => { if (current) setError(String(reason)); });
     return () => { current = false; };
   }, [view, initialized, skills]);
+
+  // Groups are also offered while installing skills, and in presets and projects.
+  useEffect(() => {
+    if (!initialized) return;
+    let current = true;
+    invoke<Preset[]>("get_groups")
+      .then((loaded) => { if (current) setGroups(loaded); })
+      .catch((reason) => { if (current) setError(String(reason)); });
+    return () => { current = false; };
+  }, [initialized, skills]);
+
+  /** The group that has this name already, so that skills are added to it. */
+  const groupNamed = (name: string) => groups.find((group) => group.name.toLowerCase() === name.trim().toLowerCase());
 
   const searchMarketplace = () => run("Searching skills.sh...", async () => {
     setMarketplaceResults(await invoke<MarketplaceSkill[]>("search_marketplace", { query: marketplaceQuery }));
@@ -87,26 +105,33 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
 
   async function savePreset() {
     if (!presetDraft) return;
-    const saved = await run("Saving preset...", async () => {
-      setPresets(await invoke<Preset[]>("save_preset", { id: presetDraft.id, name: presetDraft.name, skillIds: presetDraft.skillIds }));
+    const { kind, id, name, skillIds } = presetDraft;
+    const existing = kind === "group" && id === null ? groupNamed(name) : undefined;
+    const saved = await run(`Saving ${kind}...`, async () => {
+      if (kind === "preset") setPresets(await invoke<Preset[]>("save_preset", { id, name, skillIds }));
+      else if (existing) setGroups(await invoke<Preset[]>("save_group", { id: existing.id, name: existing.name, skillIds: [...new Set([...existing.skillIds, ...skillIds])] }));
+      else setGroups(await invoke<Preset[]>("save_group", { id, name, skillIds }));
     });
     if (!saved) return;
     setPresetDraft(null);
-    setStatusMessage(`Saved preset "${presetDraft.name.trim()}".`);
+    setStatusMessage(existing ? `Added to group "${existing.name}".` : `Saved ${kind} "${name.trim()}".`);
   }
 
-  async function deletePreset(preset: Preset) {
-    if (!await confirm(`Delete the preset "${preset.name}"? Its skills stay in the library, and agents keep what is turned on.`)) return;
-    await run("Deleting preset...", async () => {
-      setPresets(await invoke<Preset[]>("delete_preset", { id: preset.id }));
+  /** `before` runs once the user agreed; a group gives its shortcut back there. */
+  async function deletePreset(preset: Preset, kind: SetKind = "preset", before?: () => Promise<void>) {
+    if (!await confirm(`Delete the ${kind} "${preset.name}"? Its skills stay in the library, and agents keep what is turned on.`)) return;
+    await run(`Deleting ${kind}...`, async () => {
+      await before?.();
+      if (kind === "group") setGroups(await invoke<Preset[]>("delete_group", { id: preset.id }));
+      else setPresets(await invoke<Preset[]>("delete_preset", { id: preset.id }));
     });
   }
 
-  async function applyPreset(preset: Preset, agents: Agent[], mode: "add" | "remove" | "only") {
+  async function applyPreset(preset: Preset, agents: Agent[], mode: "add" | "remove" | "only", kind: SetKind = "preset") {
     const names = agents.map((agent) => agent.name).join(", ");
     if (mode === "only" && !await confirm(`Turn off every other skill for ${names}? The skills stay in the library.`)) return;
     await run(`Applying ${preset.name}...`, async () => {
-      setCapabilities(await invoke<CapabilityEntry[]>("apply_preset", { id: preset.id, agentIds: agents.map((agent) => agent.id), mode }));
+      setCapabilities(await invoke<CapabilityEntry[]>(kind === "group" ? "apply_group" : "apply_preset", { id: preset.id, agentIds: agents.map((agent) => agent.id), mode }));
       setStatusMessage(mode === "remove"
         ? `Turned "${preset.name}" off for ${names}.`
         : mode === "only" ? `${names} now uses only "${preset.name}".` : `Turned "${preset.name}" on for ${names}.`);
@@ -128,6 +153,8 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
     checkSkillUpdates,
     applySkillUpdates,
     presets,
+    groups,
+    groupNamed,
     presetDraft,
     setPresetDraft,
     savePreset,

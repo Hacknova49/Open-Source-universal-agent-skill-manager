@@ -110,6 +110,39 @@ pub(crate) fn installed_skill_path(
     matches.then_some(path)
 }
 
+/// Whether an agent has a library skill: "enabled" or "installed" when it does.
+pub(crate) fn skill_status(
+    installations: &[(String, String, PathBuf)],
+    agent: &Agent,
+    skill: &Skill,
+) -> &'static str {
+    let linked = agent.connected
+        && agent.skill_path.as_ref().is_some_and(|view| {
+            let source = Path::new(&skill.path);
+            let entry = Path::new(view).join(source.file_name().unwrap_or_default());
+            // A hard-linked folder, or a link to the library skill.
+            is_directory_link_to(&entry, source)
+                || (!is_link(&entry) && entry.join("SKILL.md").is_file())
+        });
+    if linked {
+        return "enabled";
+    } else if agent.connected {
+        return "available";
+    } else if agent.uses_global_directory {
+        return "global";
+    }
+    let installed = installed_skill_path(installations, agent, skill).is_some();
+    let managed = installations
+        .iter()
+        .any(|(skill_id, agent_id, _)| *skill_id == skill.id && *agent_id == agent.id);
+    match (managed, installed) {
+        (true, true) => "enabled",
+        (true, false) => "broken",
+        (false, true) => "installed",
+        (false, false) => "available",
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
     let storage =
@@ -127,29 +160,8 @@ pub(crate) fn get_capability_matrix() -> Result<Vec<CapabilityEntry>, String> {
             let managed = installations
                 .iter()
                 .any(|(skill_id, agent_id, _)| *skill_id == skill.id && *agent_id == agent.id);
-            let linked = agent.connected
-                && agent.skill_path.as_ref().is_some_and(|view| {
-                    let source = Path::new(&skill.path);
-                    let entry = Path::new(view).join(source.file_name().unwrap_or_default());
-                    // A hard-linked folder, or a link to the library skill.
-                    is_directory_link_to(&entry, source)
-                        || (!is_link(&entry) && entry.join("SKILL.md").is_file())
-                });
-            let status = if linked {
-                "enabled"
-            } else if agent.connected {
-                "available"
-            } else if global {
-                "global"
-            } else if managed && installed {
-                "enabled"
-            } else if managed {
-                "broken"
-            } else if installed {
-                "installed"
-            } else {
-                "available"
-            };
+            let status = skill_status(&installations, agent, &skill);
+            let linked = agent.connected && status == "enabled";
             entries.push(CapabilityEntry {
                 skill_id: skill.id.clone(),
                 skill_name: skill.name.clone(),
@@ -646,6 +658,7 @@ pub(crate) fn remove_skill_locked(skill_path: String) -> Result<Vec<Skill>, Stri
                 [folder_key(&path)],
             )
             .map_err(|error| error.to_string())?;
+        tagging::forget_tagged(&transaction, &folder_key(&path))?;
         transaction
             .execute(
                 "DELETE FROM security_reports WHERE skill_id=?1",

@@ -8,8 +8,9 @@ const rank = (severity: string) => {
 
 /** One entry for each kind of finding, with the files it was found in. The most severe are first. */
 export function groupFindings(findings: SecurityFinding[]) {
-  const groups = new Map<string, Omit<SecurityFinding, "file"> & { files: string[] }>();
-  for (const { file, ...finding } of findings) {
+  const groups = new Map<string, Omit<SecurityFinding, "file" | "line"> & { files: string[] }>();
+  for (const { file: path, line, ...finding } of findings) {
+    const file = line ? `${path}, line ${line}` : path;
     const key = JSON.stringify([finding.severity, finding.category, finding.description]);
     const group = groups.get(key) ?? { ...finding, files: [] };
     if (!group.files.includes(file)) group.files.push(file);

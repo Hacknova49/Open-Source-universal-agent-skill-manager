@@ -46,10 +46,10 @@ export function SourcesView({ app, state }: ViewProps) {
           </form>
           {marketplaceResults?.length === 0 && <div className="empty"><strong>No skills found</strong><p>Try another word.</p></div>}
           {marketplaceResults?.map((item) => {
-            const installed = state.skills.some((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
+            const installed = state.skills.find((skill) => skill.source === `github.com/${item.source}` && [item.name, item.skillId].includes(skill.name));
             return (
               <article className="row" key={item.id}>
-                <SkillDot name={item.name} />
+                <SkillDot active={installed !== undefined && app.activeSkillIds.has(installed.id)} />
                 <span className="row-text"><strong>{item.name}</strong><small title={`${item.installs.toLocaleString()} installs`}>{item.source}</small></span>
                 <button type="button" className="link-button" onClick={() => openUrl(`https://github.com/${item.source}`).catch((reason) => setError(String(reason)))}>GitHub</button>
                 {installed ? <span className="tag success">In library</span> : <button type="button" className="secondary" aria-label={`Preview ${item.name} from ${item.source}`} onClick={() => previewMarketplaceSkill(item)} disabled={busy}>Preview</button>}

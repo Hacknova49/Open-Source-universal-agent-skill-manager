@@ -6,6 +6,8 @@ mod editor;
 mod git_backup;
 mod health;
 mod projects;
+mod security;
+mod typing;
 use super::{library::*, sources::*};
 
 #[test]
@@ -828,7 +830,7 @@ fn several_reviewed_skills_are_installed_at_once() {
         .collect::<Vec<_>>();
     // Only staged folders can be installed.
     paths.push(text(&home.root.join("home")));
-    let result = install_staged_skills(paths).unwrap();
+    let result = install_staged_skills(paths, None).unwrap();
 
     assert_eq!((result.installed.len(), result.unchanged), (2, 0));
     assert!(
@@ -860,7 +862,7 @@ fn imported_skills_without_a_name_keep_their_folder_name_and_staging_is_cleaned(
     stage_local_skill(&source).unwrap();
     let staged = stage_local_skill(&source).unwrap();
     assert_eq!(previews(), 1);
-    let installed = install_staged_skill_blocking(staged[0].skill.path.clone()).unwrap();
+    let installed = install_staged_skill_blocking(staged[0].skill.path.clone(), None).unwrap();
     assert_eq!(installed[0].name, "my-great-skill");
     assert!(!Path::new(&staged[0].skill.path).exists());
 
@@ -1010,6 +1012,8 @@ fn global_shortcuts_need_a_modifier_unless_they_are_function_keys() {
     for invalid in ["K", "Shift+K", "Space", "nonsense"] {
         assert!(validate_accelerator(invalid).is_err(), "{invalid}");
     }
+    assert!(validate_accelerator("Ctrl+C").is_err());
+    assert!(validate_accelerator("Ctrl+Alt+C").is_ok());
 }
 
 #[test]
@@ -1905,7 +1909,7 @@ fn install_from_github(files: &[(&str, &str)]) -> Skill {
         folder: String::new(),
     };
     note_staged_origin(&staged, &origin).unwrap();
-    install_staged_skill_blocking(staged[0].skill.path.clone())
+    install_staged_skill_blocking(staged[0].skill.path.clone(), None)
         .unwrap()
         .into_iter()
         .find(|skill| skill.name == "pdf")
@@ -2016,6 +2020,54 @@ fn presets_switch_skills_without_copying_them() {
 }
 
 #[test]
+fn skills_are_installed_into_a_group_that_switches_them_together() {
+    let home = TestHome::new();
+    let own = claude_folder(&home);
+    let known = home.add_skill("known", "known");
+    home.add_skill("other", "other");
+    connect(&["claude"], true, true);
+    let bytes = zip_bytes(&[("repo/a/SKILL.md", "a"), ("repo/b/SKILL.md", "b")]);
+    let stage = || stage_archive_bytes(&bytes, "repo", Some(Path::new(""))).unwrap();
+    let paths = |staged: Vec<StagedSkill>| {
+        staged
+            .into_iter()
+            .map(|item| item.skill.path)
+            .collect::<Vec<_>>()
+    };
+
+    let staged = paths(stage());
+    let long = Some("x".repeat(61));
+    assert!(install_staged_skills(staged.clone(), long).is_err());
+    assert_eq!(scan_directory(&home.skills()).len(), 2, "nothing installed");
+    install_staged_skill_blocking(staged[0].clone(), Some(" Blender ")).unwrap();
+    install_staged_skills(staged[1..].to_vec(), Some("blender".into())).unwrap();
+    let groups = presets::get_groups().unwrap();
+    assert_eq!(
+        (
+            groups.len(),
+            groups[0].name.as_str(),
+            groups[0].skill_ids.len()
+        ),
+        (1, "Blender", 2)
+    );
+    assert!(presets::get_presets().unwrap().is_empty());
+
+    let id = groups[0].id;
+    let shown = || ["a", "b", "other"].map(|skill| own.join(skill).exists());
+    let apply = |mode: &str| presets::apply_group(id, vec!["claude".into()], mode.into());
+    apply("remove").unwrap();
+    assert_eq!(shown(), [false, false, true]);
+    apply("add").unwrap();
+    assert_eq!(shown(), [true, true, true]);
+
+    let known = format!("{:x}", simple_hash(&known));
+    let groups = presets::save_group(Some(id), "Blender".into(), vec![known]).unwrap();
+    assert_eq!(groups[0].skill_ids.len(), 1);
+    assert!(presets::delete_group(id).unwrap().is_empty());
+    assert_eq!(scan_directory(&home.skills()).len(), 4);
+}
+
+#[test]
 fn marketplace_results_are_limited_to_github_repositories() {
     let results = marketplace::parse_marketplace_results(
         br#"{"skills":[
@@ -2070,7 +2122,7 @@ fn a_marketplace_skill_can_be_found_installed_and_checked() {
         marketplace::preview_marketplace_skill(found.source.clone(), found.skill_id.clone())
             .unwrap();
     assert_eq!(staged.len(), 1);
-    let skills = install_staged_skill_blocking(staged[0].skill.path.clone()).unwrap();
+    let skills = install_staged_skill_blocking(staged[0].skill.path.clone(), None).unwrap();
     assert_eq!(skills[0].source, "github.com/anthropics/skills");
     assert!(own.join("pdf").join("SKILL.md").is_file());
     let updates = updates::check_skill_updates().unwrap();

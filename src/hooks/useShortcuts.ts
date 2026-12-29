@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { AppState, ShortcutSettings, ActiveAgent } from "../types";
+import type { AppState, Preset, ShortcutSettings, ActiveAgent, View } from "../types";
 import { pickDetectedAgent } from "../utils/agents";
 
+/** How the shortcut of a group is stored; those of skills are stored under the skill ID. */
+export const groupTarget = (group: Preset) => `group:${group.id}`;
+
 type Options = {
+  setView: (view: View) => void;
   state: AppState | null;
   activeAgent: ActiveAgent | null;
   setBusy: (message: string) => void;
@@ -12,7 +16,7 @@ type Options = {
 };
 
 /** Keyboard shortcuts, target agents, and the launcher they open. */
-export function useShortcuts({ state, activeAgent, setBusy, setError, setStatusMessage }: Options) {
+export function useShortcuts({ setView, state, activeAgent, setBusy, setError, setStatusMessage }: Options) {
   const [shortcutSettings, setShortcutSettings] = useState<ShortcutSettings | null>(null);
   const [defaultAgentDraft, setDefaultAgentDraft] = useState("");
   const [launcherOpen, setLauncherOpen] = useState(false);
@@ -20,7 +24,24 @@ export function useShortcuts({ state, activeAgent, setBusy, setError, setStatusM
   const [launcherAgentId, setLauncherAgentId] = useState("");
   const [launcherQuery, setLauncherQuery] = useState("");
   const [shortcutDrafts, setShortcutDrafts] = useState<Record<string, string>>({});
+  /** The skill or group whose shortcut is being edited. */
+  const [shortcutTarget, setShortcutTarget] = useState("");
   const [launcherShortcutDraft, setLauncherShortcutDraft] = useState("");
+
+  /** Shows the shortcut of a skill or group on the Shortcuts page. */
+  function editShortcut(target: string) {
+    setShortcutTarget(target);
+    setView("shortcuts");
+  }
+
+  async function setShortcutTyping(enabled: boolean) {
+    setError("");
+    try {
+      setShortcutSettings(await invoke<ShortcutSettings>("set_shortcut_typing", { enabled }));
+    } catch (reason) {
+      setError(String(reason));
+    }
+  }
 
   function openLauncher(skillId = "") {
     setLauncherSkillId(skillId);
@@ -76,7 +97,7 @@ export function useShortcuts({ state, activeAgent, setBusy, setError, setStatusM
       const settings = await invoke<ShortcutSettings>("set_skill_shortcut", { skillId, accelerator });
       setShortcutSettings(settings);
       setShortcutDrafts((current) => ({ ...current, [skillId]: "" }));
-      setStatusMessage("Skill shortcut saved.");
+      setStatusMessage(`Shortcut ${accelerator} saved.`);
     } catch (reason) {
       setError(String(reason));
     }
@@ -113,6 +134,10 @@ export function useShortcuts({ state, activeAgent, setBusy, setError, setStatusM
   }
 
   return {
+    shortcutTarget,
+    setShortcutTarget,
+    editShortcut,
+    setShortcutTyping,
     launcherOpen,
     shortcutSettings,
     setShortcutSettings,

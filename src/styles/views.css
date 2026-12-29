@@ -59,6 +59,13 @@ button.row:hover { background: var(--fill); }
 .toolbar.spread { align-items: center; justify-content: space-between; margin-left: 12px; color: var(--muted); }
 .toolbar .search-field { flex: 1 1 200px; }
 .toolbar select { max-width: 170px; }
+.skill-section + .skill-section { margin-top: 20px; }
+.skill-section > summary { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 0 4px; }
+.skill-section > summary::before { content: "›"; width: 10px; color: var(--muted); font-size: 16px; text-align: center; }
+.skill-section[open] > summary::before { transform: rotate(90deg); }
+.skill-section h2 { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.skill-section small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.skill-section > summary .icon-button { margin-left: auto; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 14px; }
 .card { min-width: 0; display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); padding: 14px; }
 .card.selected { box-shadow: 0 0 0 2px var(--accent); }
@@ -69,6 +76,7 @@ button.row:hover { background: var(--fill); }
 .card > p:not(.warning-text) { color: var(--muted); }
 .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: 38px; overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.chips-label { flex: 1 0 100%; color: var(--muted); font-size: 12px; }
 .card-actions { display: flex; align-items: center; gap: 7px; margin-top: auto; padding-top: 2px; }
 .card-actions .icon-button { margin-left: auto; }
 
@@ -76,7 +84,9 @@ button.row:hover { background: var(--fill); }
 .card.skill { gap: 9px; padding-bottom: 0; }
 .skill .card-head { gap: 10px; }
 .skill .card-head .card-title { overflow: hidden; display: block; text-overflow: ellipsis; white-space: nowrap; }
-.skill-dot { width: 9px; height: 9px; flex: none; margin: 0 2px; border-radius: 50%; background: linear-gradient(var(--from), var(--to)); }
+.skill-dot { width: 9px; height: 9px; flex: none; margin: 0 2px; border-radius: 50%; background: light-dark(#b4b4ba, #6b6b72); }
+.skill-dot.on { background: var(--green-solid); }
+.skill-dot.some { background: linear-gradient(90deg, var(--green-solid) 50%, light-dark(#b4b4ba, #6b6b72) 50%); }
 .skill-agents { min-width: 0; display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .skill-agents > span { display: grid; }
 .skill-agents :is(.agent-logo, .tile) { width: 22px; height: 22px; border-radius: 6px; font-size: 11px; }
@@ -111,6 +121,12 @@ button.row:hover { background: var(--fill); }
 .agent-head { display: flex; align-items: center; gap: 7px; }
 .others { margin-top: 22px; }
 .others > summary b { margin-left: 4px; color: var(--muted); font-weight: 500; }
+
+/* Security: the four counts are also the filter */
+.metrics.filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.metrics.filters button[aria-pressed="true"] { background: var(--accent-soft); }
+.metrics.filters button[aria-pressed="true"] span { color: var(--accent-text); font-weight: 600; }
+.metrics.filters button:focus-visible { outline-offset: -3px; }
 
 /* Capabilities */
 .table-scroll { overflow: auto; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
