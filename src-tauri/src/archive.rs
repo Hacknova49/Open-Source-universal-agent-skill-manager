@@ -81,6 +81,7 @@ pub(crate) fn write_skill_zip(source: &Path, output: fs::File) -> Result<(), Str
 
 pub(crate) fn write_skill_collection_zip(
     skills: &[(String, PathBuf, String)],
+    group: Option<&str>,
     output: fs::File,
 ) -> Result<(), String> {
     let mut files = Vec::new();
@@ -100,10 +101,13 @@ pub(crate) fn write_skill_collection_zip(
             "dependencies": skill.dependencies,
         }));
     }
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "formatVersion": 1,
         "skills": metadata,
     });
+    if let Some(group) = group {
+        manifest["group"] = group.into();
+    }
     write_zip_files(&mut files, output, Some(&manifest))
 }
 
@@ -170,11 +174,14 @@ pub(crate) fn export_skill_zip(skill_path: String, destination: String) -> Resul
     })
 }
 
+/// `group` is the name of the skill group that is shared this way.
 #[tauri::command(async)]
 pub(crate) fn export_skill_collection_zip(
     skill_paths: Vec<String>,
     destination: String,
+    group: Option<String>,
 ) -> Result<String, String> {
+    let group = presets::chosen_group(group.as_deref())?;
     if skill_paths.is_empty() {
         return Err("Select at least one skill to export".into());
     }
@@ -216,8 +223,24 @@ pub(crate) fn export_skill_collection_zip(
         skills.push((name, source, category));
     }
     save_zip_file(Path::new(&destination), |output| {
-        write_skill_collection_zip(&skills, output)
+        write_skill_collection_zip(&skills, group, output)
     })
+}
+
+/// The name of the group that an exported collection was shared as.
+fn shared_group_name(bytes: &[u8]) -> Option<String> {
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    let mut archive = ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut text = Vec::new();
+    archive
+        .by_name("uasm-collection.json")
+        .ok()?
+        .take(MAX_BYTES)
+        .read_to_end(&mut text)
+        .ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let name = presets::chosen_group(manifest["group"].as_str()).ok()??;
+    Some(name.to_string())
 }
 
 /// Extracts the skill folders of an archive: each folder with a SKILL.md, and everything
@@ -364,6 +387,11 @@ pub(crate) fn stage_matching_skills(
         name if name.is_empty() => "skill".to_string(),
         name => name,
     };
+    // Only exported collections have this note, not repositories.
+    let group = match repository_folder {
+        None => shared_group_name(bytes),
+        Some(_) => None,
+    };
     with_staging_folder(|folder| {
         let root = folder.join(name);
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
@@ -390,6 +418,7 @@ pub(crate) fn stage_matching_skills(
             Ok(Some(StagedSkill {
                 skill,
                 security_report,
+                group: group.clone(),
             }))
         })?;
         let skills = inspected.into_iter().flatten().collect::<Vec<_>>();
@@ -419,6 +448,7 @@ pub(crate) fn stage_local_skill(source: &Path) -> Result<Vec<StagedSkill>, Strin
         Ok(vec![StagedSkill {
             skill,
             security_report,
+            group: None,
         }])
     })
 }

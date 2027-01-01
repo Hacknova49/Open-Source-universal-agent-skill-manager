@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ViewProps } from "../../hooks/useUasm";
 import { Dialog } from "../ui/Dialog";
 import { Findings } from "../ui/Findings";
-import { SearchField, tagColour } from "../ui/controls";
+import { Alert, SearchField, tagColour } from "../ui/controls";
 
 /** Large collections have thousands of skills, which are too many to draw at once. */
 const SHOWN = 100;
@@ -13,9 +13,9 @@ export function StagedSkillsDialog({ app, state }: ViewProps) {
 }
 
 function StagedSkills({ app, state }: ViewProps) {
-  const { busy, groupNamed, groups, installStagedSkill, installStagedSkills, readSkill, setStagedSkills, showFolder, stagedSkills } = app;
+  const { busy, error, groupNamed, groups, installStagedSkill, installStagedSkills, readSkill, setStagedSkills, showFolder, stagedSkills } = app;
   const [query, setQuery] = useState("");
-  const [group, setGroup] = useState("");
+  const [group, setGroup] = useState(stagedSkills[0].group ?? "");
   const words = query.trim().toLowerCase();
   const matches = stagedSkills.filter(({ skill }) => `${skill.name} ${skill.description} ${skill.tags.join(" ")}`.toLowerCase().includes(words));
 
@@ -34,6 +34,7 @@ function StagedSkills({ app, state }: ViewProps) {
         <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => installStagedSkills(matches, group)}>Install {scope} ({matches.length})</button>
       </>}
     >
+      {error && <Alert>{error}</Alert>}
       <p>These files were inspected locally. Review findings before choosing which skills to import.</p>
       <label className="field">
         Skill group (optional)

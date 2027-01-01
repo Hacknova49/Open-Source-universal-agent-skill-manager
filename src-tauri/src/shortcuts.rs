@@ -116,6 +116,14 @@ fn run_shortcut<R: tauri::Runtime>(
 ) {
     let is_launcher = configured_launcher_accelerator()
         .is_ok_and(|launcher| is_same_shortcut(&launcher, triggered));
+    let types = db().and_then(|conn| types_commands(&conn)).unwrap_or(false);
+    // Over another app the picker types the choice there; in UASM the launcher opens.
+    if is_launcher && types && (!window.own || picker::is_picker(window)) {
+        match picker::toggle_picker(app, window) {
+            Ok(()) => return,
+            Err(error) => eprintln!("Could not open the skill picker: {error}"),
+        }
+    }
     let skill_id = if is_launcher {
         String::new()
     } else {
@@ -128,7 +136,6 @@ fn run_shortcut<R: tauri::Runtime>(
             }
         }
     };
-    let types = db().and_then(|conn| types_commands(&conn)).unwrap_or(false);
     let is_group = skill_id.starts_with(typing::GROUP_TARGET);
     if !skill_id.is_empty() && !window.own && types {
         let typed =
@@ -150,11 +157,19 @@ fn run_shortcut<R: tauri::Runtime>(
     if !is_group {
         let _ = app.emit("uasm://launcher-open", skill_id);
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    show_main(app);
+}
+
+/// The agents the user chose for single skills, by skill ID.
+pub(crate) fn chosen_agents(conn: &Connection) -> Result<HashMap<String, String>, String> {
+    let mut statement = conn
+        .prepare("SELECT skill_id, agent_id FROM invocation_profiles")
+        .map_err(|error| error.to_string())?;
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
 }
 
 /// The agent for windows that UASM does not recognize: the user's choice, or an installed one.
@@ -235,17 +250,6 @@ pub(crate) fn shortcut_settings<R: tauri::Runtime>(
     for shortcut in &mut skill_shortcuts {
         shortcut.registered = manager.is_registered(shortcut.accelerator.as_str());
     }
-    let mut statement = conn
-        .prepare("SELECT skill_id, agent_id FROM invocation_profiles")
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| error.to_string())?;
-    let skill_agent_targets = rows
-        .collect::<Result<HashMap<_, _>, _>>()
-        .map_err(|error| error.to_string())?;
     Ok(ShortcutSettings {
         launcher_accelerator,
         launcher_registered,
@@ -253,7 +257,7 @@ pub(crate) fn shortcut_settings<R: tauri::Runtime>(
         skill_shortcuts,
         types_commands: types_commands(&conn)?,
         typing_supported: typing::SUPPORTED,
-        skill_agent_targets,
+        skill_agent_targets: chosen_agents(&conn)?,
     })
 }
 

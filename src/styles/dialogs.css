@@ -92,6 +92,12 @@ ul.findings { width: 100%; list-style: none; margin: 0; border-radius: 10px; bac
 .spotlight-foot select { color: var(--text); font-size: 13px; }
 .spotlight-foot p { flex-basis: 100%; }
 
+/* The skill picker is a window of its own. */
+.picker { height: 100vh; display: flex; flex-direction: column; overflow: hidden; background: var(--window); user-select: none; }
+.picker .spotlight-results { flex: 1; }
+.picker .spotlight-item[aria-disabled="true"]:not(.selected) strong { color: var(--muted); }
+.picker-agent { margin-left: auto; }
+
 @media (max-width: 600px) {
   .metadata { grid-template-columns: 1fr; }
 }

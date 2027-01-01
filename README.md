@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#what-it-does">What it does</a> ·
+  <a href="#shortcuts-in-any-chat">Shortcuts</a> ·
   <a href="#supported-agents">Supported agents</a> ·
   <a href="#install">Install</a> ·
   <a href="#first-steps">First steps</a> ·
@@ -51,12 +52,12 @@
     <td width="50%" valign="top">
       <img src="docs/images/groups.png" alt="Three skill groups with a status dot and a switch for each agent">
       <h3><a href="#skill-groups">Skill groups</a></h3>
-      <p>Keep skills that belong together in a group, while you install them or by tag, and turn them all on or off at once.</p>
+      <p>Keep skills that belong together in a group, while you install them or by tag, turn them all on or off at once, and share them with a friend.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/shortcuts.png" alt="The Shortcuts page with a group and two skills that have their own keys">
-      <h3><a href="#invocation-and-shortcuts">Shortcuts in any chat</a></h3>
-      <p>Press a key in your agent's chat, and UASM types <code>/skill-name</code>, or the commands of a whole group.</p>
+      <h3><a href="#shortcuts-in-any-chat">Shortcuts in any chat</a></h3>
+      <p>Press a key in your agent's chat, or search for a skill right there, and UASM types <code>/skill-name</code> for you.</p>
     </td>
   </tr>
   <tr>
@@ -99,6 +100,51 @@
 
 It also manages [MCP servers and their secrets](#mcp-configuration-and-capabilities) and has a [command-line tool](#command-line-tool) that agents can use themselves. The screenshots show sample data.
 
+## Shortcuts in any chat
+
+Call a skill without leaving the chat or remembering its name. Press a shortcut while you write to your agent, and UASM types the command for you.
+
+### 1. Choose the keys
+
+Open **More > Shortcuts**, find a skill or a group, press the keys you want, and choose **Assign**.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/shortcut-skill.png" alt="The skill api-design with Ctrl+Alt+A entered and the Assign button">
+      <p><strong>For a skill:</strong> <code>Ctrl+Alt+A</code> will type <code>/api-design</code>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/shortcut-group.png" alt="The group Web with the shortcut Ctrl+Alt+W and the buttons Update and Remove">
+      <p><strong>For a group:</strong> <code>Ctrl+Alt+W</code> types the commands of every active skill in Web.</p>
+    </td>
+  </tr>
+</table>
+
+### 2. Press them in your agent's chat
+
+Click into the chat, press the shortcut, add your request and send it. UASM never presses Enter for you.
+
+<p align="center">
+  <img src="docs/images/shortcut-typing.svg" alt="Illustration: Ctrl+Alt+R types /security-review into a chat, and Ctrl+Alt+W types /frontend-design /webapp-testing, the commands of a group">
+</p>
+
+### Or search without leaving the chat
+
+You do not need a shortcut for every skill. Press `Ctrl+Shift+Space` in the chat, type part of a name, and press Enter. The command is typed where you were writing.
+
+<p align="center">
+  <img src="docs/images/skill-picker.png" alt="The skill picker with the search word web: the group Web and the skill webapp-testing, with Claude Code as the agent" width="560">
+</p>
+
+### Good to know
+
+- **One shortcut for a whole group:** the shortcut of a group types the commands of all its active skills.
+- **Fits the agent:** Codex gets `$skill-name`, other agents get `/skill-name`, and only skills that are active in that agent are typed.
+- **Runs in the background:** close the window and UASM stays in the tray, ready for the next shortcut.
+
+Typing into a chat works on Windows. See [Invocation and shortcuts](#invocation-and-shortcuts) for the details and limits.
+
 ## Supported agents
 
 <p align="center">
@@ -121,7 +167,17 @@ You can also register another coding agent by selecting its skill directory. UAS
 
 ## Install
 
-There is no ready-made installer yet, so build UASM from source. Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/), then run:
+Download the `-setup.exe` file from the [latest release](https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager/releases/latest) and run it on 64-bit Windows.
+
+The installer is not code-signed, so Windows SmartScreen may show a warning. Before you run it, compare its SHA-256 checksum with the `.sha256` file of the release:
+
+```powershell
+Get-FileHash .\*-setup.exe -Algorithm SHA256
+```
+
+### Build from source
+
+A release can be older than this page; build UASM yourself to get the newest features. Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/), then run:
 
 ```powershell
 git clone https://github.com/Hacknova49/Open-Source-universal-agent-skill-manager.git
@@ -172,6 +228,15 @@ If you edited a skill, UASM says so and asks before replacing your edits. Edited
 A group holds skills that belong together, such as everything for Blender. Type a name under **Skill group** while you review skills to install: the installed skills are put into that group, which is created if it is new. You can also select skills in the Skill Explorer and choose **Add to group**, or group the Skill Explorer by tag and save a tag's skills as a group. When you create or edit a group, **Add all skills with a tag** chooses every skill that has it.
 
 In **Groups**, turn all skills of a group on or off for one connected agent, or for all of them. The dot of a group is green when all of its skills are active, half green when only some are, and gray when none is. **Set shortcut** in its menu (•••) gives the group a [keyboard shortcut](#invocation-and-shortcuts). When you edit a preset or add skills to a project, select a group to choose all of its skills at once. The preset or project gets the skills the group has at that moment; later changes to the group do not change it.
+
+### Sharing a group
+
+The menu (•••) of a group has two ways to share it:
+
+- **Copy share code** copies a short text that lists where the skills are on GitHub. It works for skills that were installed from GitHub or the marketplace. UASM tells you which skills it left out, and which ones you edited: the code leads to the version on GitHub, without your edits. The code contains the names of the group, the repositories and the folders, and nothing else.
+- **Share as ZIP file** puts the skills themselves into a file, also those you wrote or edited.
+
+To add a group someone sent you, open **Groups** and choose **Add shared**. UASM downloads or unpacks the skills, inspects each one, and shows the findings. Nothing is installed until you choose it, and the installed skills are put into a group with the shared name. Skills in a private repository need a [GitHub token](#importing-skills) with access to it.
 
 ## Presets
 
@@ -277,7 +342,9 @@ Give a skill or a skill group a keyboard shortcut in **Shortcuts**, then use it 
 - Shortcuts are one key with Ctrl, Alt, or the Windows key, or a function key. Sequences such as `Ctrl+C, C` are not possible, and keys that every app needs, such as `Ctrl+C`, are refused.
 - Windows does not let UASM type into a program that runs as administrator.
 
-The launcher opens a searchable list of your skills with its own shortcut (default: `Ctrl+Shift+Space`). It prepares a prompt that references the skill's instructions and copies it to the clipboard, for you to paste. When typing is switched off, and on other systems, the shortcut of a skill opens the launcher too. UASM never claims that an agent has loaded a skill.
+The **skill picker** has its own shortcut (default: `Ctrl+Shift+Space`; change it in **Shortcuts**). It opens over the app you are in and lists your skills and groups, those that are active in this agent first. Enter types the command of the selected one, and Escape closes the picker. It follows the same rules as the shortcuts above.
+
+In UASM itself, when typing is switched off, and on other systems, the same shortcut opens the launcher instead. The launcher prepares a prompt that references the skill's instructions and copies it to the clipboard, for you to paste. When typing is off, the shortcut of a single skill opens it too. UASM never claims that an agent has loaded a skill.
 
 ## Skill sources and security inspection
 

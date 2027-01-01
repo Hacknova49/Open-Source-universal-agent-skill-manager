@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "picker",
+  "description": "The skill picker only listens for being opened",
+  "windows": ["picker"],
+  "permissions": ["core:event:default"]
+}

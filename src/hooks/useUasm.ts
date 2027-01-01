@@ -389,6 +389,22 @@ export function useUasm() {
     }
   }
 
+  async function importShareCode() {
+    const code = await ask({ title: "Add a shared group", message: "Its skills are downloaded from GitHub and inspected before you install them.", label: "Share code", placeholder: "uasm://group?...", action: "Continue" });
+    if (!code?.trim()) return;
+    setBusy("Downloading and inspecting the shared group...");
+    setError("");
+    try {
+      const shared = await invoke<{ skills: StagedSkill[]; problems: string[] }>("preview_shared_group", { code });
+      setStagedSkills(shared.skills);
+      if (shared.problems.length > 0) setError(`Not downloaded:\n${shared.problems.join("\n")}`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function saveGitHubToken() {
     setBusy("Saving GitHub token securely...");
     setError("");
@@ -416,9 +432,10 @@ export function useUasm() {
     }
   }
 
-  async function exportSkills(skills: Skill[]) {
+  /** With `group`, the file remembers the name of the group for whoever imports it. */
+  async function exportSkills(skills: Skill[], group?: string) {
     if (skills.length === 0) return;
-    const filename = exportFileName(skills.map((skill) => skill.name));
+    const filename = exportFileName(group ? [group] : skills.map((skill) => skill.name));
     const destination = await save({
       defaultPath: filename,
       filters: [{ name: "ZIP archive", extensions: ["zip"] }],
@@ -427,14 +444,15 @@ export function useUasm() {
     setBusy(`Exporting ${skills.length === 1 ? skills[0].name : `${skills.length} skills`}...`);
     setError("");
     try {
-      const path = skills.length === 1
+      const path = skills.length === 1 && !group
         ? await invoke<string>("export_skill_zip", { skillPath: skills[0].path, destination })
         : await invoke<string>("export_skill_collection_zip", {
           skillPaths: skills.map((skill) => skill.path),
           destination,
+          group,
         });
-      setStatusMessage(`Exported ${skills.length === 1 ? `"${skills[0].name}"` : `${skills.length} skills`} to ${path}`);
-      if (skills.length > 1) setSelectedSkillIds([]);
+      setStatusMessage(`Exported ${group ? `the group "${group}"` : skills.length === 1 ? `"${skills[0].name}"` : `${skills.length} skills`} to ${path}`);
+      if (skills.length > 1 && !group) setSelectedSkillIds([]);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -875,6 +893,7 @@ export function useUasm() {
     importSkill,
     importZipFile,
     importZipUrl,
+    importShareCode,
     saveGitHubToken,
     removeGitHubToken,
     exportSkills,

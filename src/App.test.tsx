@@ -409,7 +409,7 @@ describe("installing several skills", () => {
     render(<App />);
     fireEvent.click(await screen.findByText("Import skill"));
     fireEvent.click(await screen.findByText("Install all (2)"));
-    expect(await screen.findByText(/a: already exists/)).toBeTruthy();
+    expect(await within(screen.getByRole("dialog")).findByText(/a: already exists/)).toBeTruthy();
     expect(screen.getByLabelText("Read SKILL.md of Skill a")).toBeTruthy();
     expect(screen.queryByLabelText("Read SKILL.md of Skill b")).toBeNull();
   });
@@ -545,5 +545,39 @@ describe("groups, dots and shortcuts", () => {
     expect(calls("set_security_review")).toEqual([{ skillId: "a", reviewed: true }]);
     fireEvent.click(screen.getByRole("button", { name: "1Reviewed" }));
     expect(screen.getByText("Skill a")).toBeTruthy();
+  });
+});
+
+describe("sharing groups", () => {
+  it("copies a share code and says what it leaves out", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    answers.get_groups = [{ id: 7, name: "Blender", skillIds: ["a"] }];
+    answers.share_group = { code: "uasm://group?name=Blender", included: 1, leftOut: ["own"], edited: [] };
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Groups"));
+    fireEvent.click(await screen.findByLabelText("More actions for Blender"));
+    fireEvent.click(screen.getByText("Copy share code"));
+    expect(await screen.findByText(/Left out, because they did not come from GitHub: own/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith("uasm://group?name=Blender");
+    expect(calls("share_group")).toEqual([{ id: 7 }]);
+  });
+
+  it("reviews a shared group and installs it under its name", async () => {
+    const report = { skillId: "b", skillName: "b", riskLevel: "low", findings: [], disclaimer: "" };
+    const items = ["b", "c"].map((id) => ({ skill: { ...skill(id), path: `C:\\staged\\${id}` }, securityReport: report, group: "Blender" }));
+    answers.preview_shared_group = { skills: items, problems: ["gone: it is no longer in acme/skills"] };
+    answers.install_staged_skills = { skills: [skill("a"), skill("b"), skill("c")], installed: [], unchanged: 2, failed: [] };
+    render(<App />);
+    fireEvent.click(await screen.findByTitle("Groups"));
+    fireEvent.click(await screen.findByLabelText("Add a shared group"));
+    fireEvent.click(screen.getByText("From a share code..."));
+    fireEvent.change(await screen.findByLabelText("Share code"), { target: { value: "uasm://group?x" } });
+    fireEvent.click(screen.getByText("Continue"));
+    const review = await screen.findByRole("dialog", { name: "Review skills before installing" });
+    expect(within(review).getByText(/no longer in acme/)).toBeTruthy();
+    expect(within(review).getByDisplayValue("Blender")).toBeTruthy();
+    fireEvent.click(within(review).getByText("Install all (2)"));
+    await waitFor(() => expect(calls("install_staged_skills")).toEqual([{ stagedPaths: ["C:\\staged\\b", "C:\\staged\\c"], group: "Blender" }]));
   });
 });

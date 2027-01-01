@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 270" width="980" height="270" role="img" aria-labelledby="t">
+  <title id="t">Ctrl+Alt+R types /security-review into a chat. Ctrl+Alt+W types /frontend-design /webapp-testing, the commands of a group.</title>
+  <style>
+    text { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+    .l { font-size: 16px; fill: #aeaeb2; }
+    .k { font-size: 17px; font-weight: 600; fill: #f5f5f7; }
+    .c { font-family: Consolas, Menlo, monospace; font-size: 19px; fill: #6cb4ff; }
+    .w { font-size: 18px; fill: #f5f5f7; }
+    @media (prefers-reduced-motion: no-preference) {
+      .keys { animation: press 8s infinite; }
+      .cmd { animation: command 8s infinite; }
+      .words { animation: words 8s infinite; }
+      .b { animation-delay: 1.5s; animation-fill-mode: backwards; }
+    }
+    @keyframes press { 0%, 5%, 13%, 100% { transform: none; opacity: 1; } 7%, 11% { transform: translateY(3px); opacity: .6; } }
+    @keyframes command { 0%, 9% { opacity: 0; } 10%, 94% { opacity: 1; } 97%, 100% { opacity: 0; } }
+    @keyframes words { 0%, 24% { opacity: 0; } 30%, 94% { opacity: 1; } 97%, 100% { opacity: 0; } }
+  </style>
+  <rect width="980" height="270" rx="20" fill="#1c1c1e"/>
+  <text x="40" y="48" class="l">The shortcut of a skill</text>
+  <g class="a keys"><rect x="40" y="66" width="64" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="72.0" y="94" text-anchor="middle" class="k">Ctrl</text><rect x="114" y="66" width="56" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="142.0" y="94" text-anchor="middle" class="k">Alt</text><rect x="180" y="66" width="44" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="202.0" y="94" text-anchor="middle" class="k">R</text></g>
+  <path d="M246 88h30m-9-8l9 8l-9 8" fill="none" stroke="#98989d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="300" y="58" width="640" height="60" rx="14" fill="#2c2c2e" stroke="#48484a"/>
+  <text x="322" y="94" class="c a cmd" textLength="167">/security-review</text>
+  <text x="501" y="94" class="w a words">check my last commit</text>
+  <text x="40" y="164" class="l">The shortcut of a group</text>
+  <g class="b keys"><rect x="40" y="182" width="64" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="72.0" y="210" text-anchor="middle" class="k">Ctrl</text><rect x="114" y="182" width="56" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="142.0" y="210" text-anchor="middle" class="k">Alt</text><rect x="180" y="182" width="44" height="44" rx="9" fill="#3a3a3c" stroke="#5a5a5e"/><text x="202.0" y="210" text-anchor="middle" class="k">W</text></g>
+  <path d="M246 204h30m-9-8l9 8l-9 8" fill="none" stroke="#98989d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="300" y="174" width="640" height="60" rx="14" fill="#2c2c2e" stroke="#48484a"/>
+  <text x="322" y="210" class="c b cmd" textLength="334">/frontend-design /webapp-testing</text>
+  <text x="668" y="210" class="w b words">build the login page</text>
+</svg>

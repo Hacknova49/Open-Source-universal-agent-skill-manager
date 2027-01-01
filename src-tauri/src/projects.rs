@@ -201,7 +201,7 @@ fn io_error(error: std::io::Error) -> String {
 }
 
 /// One file or folder name, without anything that leads to another place.
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     let single = matches!(
         (parts.next(), parts.next()),

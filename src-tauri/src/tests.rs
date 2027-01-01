@@ -7,6 +7,7 @@ mod git_backup;
 mod health;
 mod projects;
 mod security;
+mod sharing;
 mod typing;
 use super::{library::*, sources::*};
 
@@ -532,6 +533,7 @@ fn skill_zip_export_contains_skill_files() {
     drop(archive);
     write_skill_collection_zip(
         &[("Exportable".into(), source.clone(), "Development".into())],
+        None,
         fs::File::create(&collection_path).unwrap(),
     )
     .unwrap();

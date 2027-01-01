@@ -40,6 +40,12 @@ const subscribe = (listener: () => void) => {
 };
 
 system?.addEventListener("change", apply);
+// The skill picker is a window of its own and follows the choice made in the main window.
+window.addEventListener("storage", (event) => {
+  if (event.key !== KEY) return;
+  theme = saved();
+  apply();
+});
 apply();
 
 export function useTheme() {

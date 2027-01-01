@@ -13,10 +13,12 @@ mod library;
 mod marketplace;
 mod mcp;
 mod models;
+mod picker;
 mod presets;
 mod progress;
 mod projects;
 mod security;
+mod sharing;
 mod shortcuts;
 mod skills;
 mod sources;
@@ -71,7 +73,7 @@ use zip::ZipArchive;
 
 pub use cli::run_cli;
 
-fn show_main(app: &tauri::AppHandle) {
+fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -97,6 +99,9 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN).build())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(false) = event {
+                picker::picker_lost_focus(window);
+            }
             // Keep global shortcuts alive; Quit is in the tray menu.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.app_handle().tray_by_id("main").is_some() && window.hide().is_ok() {
@@ -186,6 +191,11 @@ pub fn run() {
             shortcuts::set_shortcut_typing,
             launcher::get_invocation_prompt,
             launcher::get_active_agent,
+            picker::get_picker,
+            picker::pick_skill,
+            picker::close_picker,
+            sharing::share_group,
+            sharing::preview_shared_group,
             sources::get_skill_sources,
             sources::add_skill_source,
             sources::remove_skill_source,

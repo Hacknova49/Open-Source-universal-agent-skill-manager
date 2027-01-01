@@ -155,6 +155,9 @@ pub(crate) struct InspectionResult {
 pub(crate) struct StagedSkill {
     pub(crate) skill: Skill,
     pub(crate) security_report: SecurityReport,
+    /// The group these skills were shared as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) group: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

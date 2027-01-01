@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
-import type { Agent, AppState, CapabilityEntry, MarketplaceSkill, Preset, SecurityReport, Skill, SkillUpdate, StagedSkill, View } from "../types";
+import type { Agent, AppState, CapabilityEntry, MarketplaceSkill, Preset, SecurityReport, ShareCode, Skill, SkillUpdate, StagedSkill, View } from "../types";
 
 /** Presets and groups are both named sets of skills. */
 export type SetKind = "preset" | "group";
@@ -138,6 +138,16 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
     });
   }
 
+  const copyShareCode = (group: Preset) => run("Preparing the share code...", async () => {
+    const { code, included, leftOut, edited } = await invoke<ShareCode>("share_group", { id: group.id });
+    await navigator.clipboard.writeText(code);
+    const notes = [
+      leftOut.length > 0 && `Left out, because they did not come from GitHub: ${leftOut.join(", ")}. Share the group as a ZIP file to include them.`,
+      edited.length > 0 && `Without your edits: ${edited.join(", ")}.`,
+    ].filter(Boolean);
+    setStatusMessage([`Copied a share code with ${included} ${included === 1 ? "skill" : "skills"}.`, ...notes].join(" "));
+  });
+
   const readSkill = (skill: Skill) => run(`Opening ${skill.name}...`, async () => {
     setSkillDocument({ title: skill.name, text: await invoke<string>("read_skill_document", { skillPath: skill.path }) });
   });
@@ -160,6 +170,7 @@ export function useLibraryTools({ state, view, setBusy, setError, setStatusMessa
     savePreset,
     deletePreset,
     applyPreset,
+    copyShareCode,
     skillDocument,
     setSkillDocument,
     readSkill,

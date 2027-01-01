@@ -22,7 +22,7 @@ export function GroupsView(props: ViewProps) {
 
 /** The cards of all presets, or of all groups. */
 function SkillSets({ app, state, kind }: ViewProps & { kind: SetKind }) {
-  const { activeSkillIds, applyPreset, capabilities, connectedAgents, deletePreset, deleteSkillShortcut, editShortcut, openSync, shortcutSettings, setPresetDraft, setView } = app;
+  const { activeSkillIds, applyPreset, capabilities, connectedAgents, copyShareCode, deletePreset, deleteSkillShortcut, editShortcut, exportSkills, openSync, shortcutSettings, setPresetDraft, setView } = app;
   const presets = kind === "group" ? app.groups : app.presets;
   const texts = TEXTS[kind];
   const busy = Boolean(app.busy);
@@ -59,6 +59,8 @@ function SkillSets({ app, state, kind }: ViewProps & { kind: SetKind }) {
                       { label: `Edit ${kind}...`, run: () => setPresetDraft({ kind, id: preset.id, name: preset.name, skillIds: preset.skillIds }) },
                       kind === "group" && { label: "Save as preset...", disabled: total === 0, run: () => setPresetDraft({ kind: "preset", id: null, name: preset.name, skillIds: preset.skillIds }) },
                       kind === "group" && { label: "Sync to agents...", disabled: total === 0, run: () => openSync(state.skills.filter((skill) => preset.skillIds.includes(skill.id))) },
+                      kind === "group" && { label: "Copy share code", disabled: busy || total === 0, title: "For skills from GitHub", run: () => copyShareCode(preset) },
+                      kind === "group" && { label: "Share as ZIP file...", disabled: busy || total === 0, run: () => exportSkills(state.skills.filter((skill) => preset.skillIds.includes(skill.id)), preset.name) },
                       kind === "group" && { label: "Set shortcut...", run: () => editShortcut(groupTarget(preset)) },
                       connectedAgents.length > 1 && { label: "Turn off for all agents", disabled: busy || !anyOn, run: () => applyPreset(preset, connectedAgents, "remove", kind) },
                       { label: `Delete ${kind}...`, danger: true, run: () => deletePreset(preset, kind, async () => { if (shortcut) await deleteSkillShortcut(shortcut.skillId); }) },

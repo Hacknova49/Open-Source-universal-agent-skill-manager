@@ -76,3 +76,41 @@ fn commands_fit_the_agent_and_never_send_the_message() {
     let codex = command_text("codex", &skills);
     assert!(codex.starts_with('$') && !codex.contains('\n'), "{codex:?}");
 }
+
+#[test]
+fn the_picker_lists_what_can_be_typed_first() {
+    let home = TestHome::new();
+    let own = home.root.join("home").join(".claude").join("skills");
+    fs::create_dir_all(&own).unwrap();
+    let id = |path: &str| format!("{:x}", simple_hash(path));
+    let off = id(&home.add_skill("alpha", "text"));
+    let on = id(&home.add_skill("beta", "text"));
+    connect(&["claude"], true, false);
+    set_global_skill_enabled("claude".into(), off.clone(), false).unwrap();
+    presets::save_group(None, "Work".into(), vec![off.clone(), on]).unwrap();
+    presets::save_group(None, "Off".into(), vec![off]).unwrap();
+
+    let state = crate::picker::picker_state(&window("claude", "Claude")).unwrap();
+    assert_eq!(state.agent_name, "Claude Code");
+    assert!(state.recognized);
+    let items = state
+        .items
+        .iter()
+        .map(|item| (item.name.as_str(), item.group, item.active))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        items,
+        [
+            ("Work", true, true),
+            ("beta", false, true),
+            ("Off", true, false),
+            ("alpha", false, false),
+        ]
+    );
+    assert_eq!(state.items[0].detail, "alpha, beta");
+    assert!(
+        !crate::picker::picker_state(&window("chrome", "Chat"))
+            .unwrap()
+            .recognized
+    );
+}

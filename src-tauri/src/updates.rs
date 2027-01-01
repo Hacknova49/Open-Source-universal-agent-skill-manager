@@ -31,29 +31,34 @@ pub(crate) struct SkillUpdate {
     pub(crate) security_report: Option<SecurityReport>,
 }
 
-const ORIGIN_FILE: &str = "origin.json";
+/// The note about one repository in a preview; a shared group can have several.
+fn origin_file(staged: &Path) -> Option<PathBuf> {
+    let mut parts = staged.components();
+    let (preview, repository) = (parts.next()?, parts.next()?);
+    let name = format!("{}.origin.json", repository.as_os_str().to_string_lossy());
+    Some(Path::new(&preview).join(name))
+}
 
 fn update_staging() -> Result<PathBuf, String> {
     Ok(app_dir()?.join(cli::staging_name("update-staging")))
 }
 
-/// Notes next to staged skills which repository they are from.
+/// Notes next to staged skills which repository they are all from.
 pub(crate) fn note_staged_origin(staged: &[StagedSkill], origin: &Origin) -> Result<(), String> {
     let staging = app_dir()?.join(cli::staging_name("source-staging"));
-    let Some(folder) = staged.first().and_then(|item| {
-        let relative = Path::new(&item.skill.path).strip_prefix(&staging).ok()?;
-        Some(staging.join(relative.components().next()?))
-    }) else {
+    let Some(file) = staged
+        .first()
+        .and_then(|item| origin_file(Path::new(&item.skill.path).strip_prefix(&staging).ok()?))
+    else {
         return Ok(());
     };
     let json = serde_json::to_vec(origin).map_err(|error| error.to_string())?;
-    fs::write(folder.join(ORIGIN_FILE), json).map_err(|error| error.to_string())
+    fs::write(staging.join(file), json).map_err(|error| error.to_string())
 }
 
 /// `relative` is the staged skill's path inside the staging folder: preview, name, folders.
 pub(crate) fn staged_origin(staging: &Path, relative: &Path) -> Option<Origin> {
-    let preview = relative.components().next()?;
-    let bytes = fs::read(staging.join(preview).join(ORIGIN_FILE)).ok()?;
+    let bytes = fs::read(staging.join(origin_file(relative)?)).ok()?;
     let mut origin: Origin = serde_json::from_slice(&bytes).ok()?;
     origin.folder = relative
         .components()

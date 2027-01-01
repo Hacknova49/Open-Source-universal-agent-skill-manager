@@ -98,7 +98,7 @@ export function ShortcutsView({ app, state }: ViewProps) {
         </div>
       </section>
       <section className="panel">
-        <div className="panel-heading"><h2>Launcher</h2><Hint label="the launcher">Opens a searchable list of your skills from anywhere.</Hint><button type="button" className="link-button" onClick={() => openLauncher()}>Open launcher</button></div>
+        <div className="panel-heading"><h2>Skill picker</h2><Hint label="the skill picker">Press it in any chat, type part of a name, and press Enter. UASM types the command of that skill or group. In UASM itself, or when typing is off, it opens the launcher, which copies a prompt.</Hint><button type="button" className="link-button" onClick={() => openLauncher()}>Open launcher</button></div>
         <div className="rows">
           {shortcutSettings && !shortcutSettings.launcherRegistered && <div className="group"><Alert>This shortcut is not working. Another app may use it; choose a different one.</Alert></div>}
           <div className="row wrap">

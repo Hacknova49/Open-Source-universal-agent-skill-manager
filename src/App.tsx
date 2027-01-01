@@ -81,6 +81,7 @@ function App() {
     checkSkillUpdates,
     error,
     exportSkills,
+    importShareCode,
     importSkill,
     importZipFile,
     importZipUrl,
@@ -144,6 +145,16 @@ function App() {
               <button type="button" className="secondary" onClick={() => setPresetDraft({ kind: "preset", id: null, name: "", skillIds: selectedSkillIds })} disabled={Boolean(busy)}>Save as preset</button>
             </>}
             {view === "skills" && <button type="button" className="secondary" onClick={checkSkillUpdates} disabled={Boolean(busy)}>Check for updates</button>}
+            {view === "groups" && <Menu
+              label="Add a shared group"
+              className="secondary"
+              icon={<>Add shared<ChevronDown aria-hidden /></>}
+              disabled={Boolean(busy)}
+              items={[
+                { label: "From a share code...", run: importShareCode },
+                { label: "From a ZIP file...", run: importZipFile },
+              ]}
+            />}
             {view === "groups" && <button type="button" className="primary" onClick={() => setPresetDraft({ kind: "group", id: null, name: "", skillIds: [] })} disabled={Boolean(busy) || state.skills.length === 0}><Plus aria-hidden />New group</button>}
             {view === "presets" && <button type="button" className="primary" onClick={() => setPresetDraft({ kind: "preset", id: null, name: "", skillIds: [] })} disabled={Boolean(busy) || state.skills.length === 0}><Plus aria-hidden />New preset</button>}
             {view === "agents" && <button type="button" className="primary" onClick={registerAgent} disabled={Boolean(busy)}><Plus aria-hidden />Register agent</button>}
@@ -159,6 +170,7 @@ function App() {
                     { label: "Import skill folder...", run: importSkill },
                     { label: "Import ZIP file...", run: importZipFile },
                     { label: "Import from ZIP URL...", run: importZipUrl },
+                    { label: "Import from share code...", run: importShareCode },
                   ]}
                 />
               </span>

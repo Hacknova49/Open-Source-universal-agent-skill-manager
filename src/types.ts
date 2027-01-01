@@ -128,6 +128,28 @@ export type SecurityStatus = {
 export type StagedSkill = {
   skill: Skill;
   securityReport: SecurityReport;
+  /** The group these skills were shared as. */
+  group?: string;
+};
+
+/** A group as text: where its skills are on GitHub. */
+export type ShareCode = {
+  code: string;
+  included: number;
+  /** Skills without a known GitHub source. */
+  leftOut: string[];
+  /** Skills with changes that the code does not contain. */
+  edited: string[];
+};
+
+/** `target` is a skill ID, or a group as it is stored for shortcuts. */
+export type PickerItem = { target: string; name: string; detail: string; group: boolean; active: boolean };
+
+export type PickerState = {
+  agentName: string;
+  /** Off when the agent is only the default for windows that UASM does not know. */
+  recognized: boolean;
+  items: PickerItem[];
 };
 
 export type BatchInstall = {
